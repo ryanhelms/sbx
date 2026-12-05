@@ -2,14 +2,44 @@
 
 Compile a plan for a disposable development instance from a directory’s runtime
 files. The alpha can discover, validate, explain, approve, run and reconcile
-journaled instances. The name is provisional,
-the npm package is private, and a license has yet to be chosen.
+journaled instances. The name is provisional and the npm package is private.
+See [license information](NOTICE.md).
 ([#8](https://github.com/ryanhelms/sbx/issues/8))
 
-With Node.js 24, install the locked dependencies locally and compile the fixtures.
+## Build and install the tarball
+
+Use Node.js 24. With the locked dependencies installed in the product checkout,
+run the packaging command from that checkout.
 
 ```sh
-npm ci --ignore-scripts
+node scripts/package-alpha.js "$release_dir"
+```
+
+The command writes the versioned tarball, its `.sha256` sidecar and
+`installation.json` to the chosen release directory after verifying the exact
+tarball. The record gives the host and Node version, offline install output,
+and smoke test exits. The smoke test runs against a plain directory and a
+separate fixture with linked-worktree metadata. The command expects the three
+output filenames to be available and exits on a collision.
+
+Install the tarball into a local prefix. The bundled dependencies keep this
+installation offline even with an empty npm cache.
+
+```sh
+scratch="$(mktemp -d)"
+mkdir "$scratch/home" "$scratch/prefix"
+HOME="$scratch/home" npm install --offline --ignore-scripts --no-audit --no-fund \
+  --global=false --no-save --no-package-lock --prefix "$scratch/prefix" \
+  --cache "$scratch/cache" --userconfig "$scratch/user.npmrc" \
+  --globalconfig "$scratch/global.npmrc" "$release_dir/sbx-0.1.0-alpha.0.tgz"
+"$scratch/prefix/node_modules/.bin/sbx" --help
+```
+
+For checkout development, use a cache containing the locked dependency
+tarballs, then run the tests and compile the fixtures.
+
+```sh
+npm ci --offline --ignore-scripts --no-audit --no-fund
 npm test
 ./bin/sbx.js inventory --tree test/fixtures/observatory
 ./bin/sbx.js plan --explain --tree test/fixtures/kiln
@@ -30,6 +60,10 @@ paths for `--config` resolve against the tree. Paths declared inside the overlay
 are tree-relative and checked again after symlink resolution. Use
 `--profile <name>` to select a known profile. Workload and environment coverage
 includes inactive and excluded workloads.
+
+`doctor --tree <directory>` compiles the selected profile and reports its Node,
+native platform and local engine prerequisites. Pass `--docker-socket <path>` to
+check an explicitly selected engine for a container profile.
 
 `validate` and `plan --explain` return versioned JSON with source locations,
 workload dispositions, environment decisions, dependencies, replaced fields,
@@ -87,20 +121,24 @@ The compiler does not open these files, dotenv files, or shell environments.
 
 ## Approving a checkout family
 
-Use an operator-controlled installation of `sbx` and an absolute grant directory
-owned by your account with mode 0700. Place both outside the primary checkout
+Use an operator-controlled installation of `sbx` and a grant directory owned by
+your account with mode 0700. Create `~/.sbx-grants` or provide an existing
+absolute directory with `--grant-store`. Place both outside the primary checkout
 and any linked-worktree roots you approve. The grant directory holds private
 machine policy.
 
 ```sh
-mkdir -m 700 "$grant_dir"
-sbx trust review --tree "$checkout" --grant-store "$grant_dir" \
+mkdir -m 700 "$HOME/.sbx-grants"
+sbx trust review --tree "$checkout" \
   --linked-root "$worktree_parent" --exec-dir "$tool_bin"
-sbx trust enroll --tree "$checkout" --grant-store "$grant_dir" \
+sbx trust enroll --tree "$checkout" \
   --linked-root "$worktree_parent" --exec-dir "$tool_bin"
-sbx trust check --tree "$checkout" --grant-store "$grant_dir" --json
-sbx trust revoke --tree "$checkout" --grant-store "$grant_dir"
+sbx trust check --tree "$checkout" --json
+sbx trust revoke --tree "$checkout"
 ```
+
+Use the same `--grant-store` override on trust commands and `up` when choosing
+a different directory.
 
 Inspect the capability summary and the selected manifest and profile before
 entering the review ID at the enrollment prompt. Enrollment recompiles the plan
@@ -118,8 +156,11 @@ canonical directory identity.
 in the order supplied. Supply it for native services, jobs, host argv probes
 and checks, or certificate providers. Pass checkout scripts as arguments to a
 pinned host interpreter. The grant pins the resolved executable path, file
-identity, and SHA-256. It also records the launcher identity and the Node path
-and version. Routine edits to checkout files can use the existing grant.
+identity, and SHA-256. It also records the installed package digest, the
+launcher identity, and the Node binary's identity and version. Changes to the
+installed sources, schema, package metadata, documentation or bundled
+dependencies require a new review. Enroll again after upgrading from an earlier
+launcher. Routine edits to checkout files can use the existing grant.
 Changes to reviewed capabilities such as images, mounts, command arguments,
 typed input values, or writable paths require review when they leave its scope.
 Image scope uses exact reference strings. Use a digest reference when approval
@@ -140,11 +181,13 @@ launcher, policy, and engine.
 
 ## Run journals and cleanup
 
-Use an existing operator-owned run directory with mode 0700, outside the checkout
-and separate from the grant store. The supervisor records the store, run,
+The default run directory is `~/.sbx-runs`. An approved `up` creates it if
+needed. To override the default, pass an existing absolute `--run-store`
+directory with mode 0700 owned by your account. Keep the run store outside the
+checkout and separate from the grant store. The supervisor records the store, run,
 lifetime and resource identities before starting workloads. Each mutation locks
 one run. The journal survives process exit and retains a record of successful
-cleanup. Once a run has been allocated, use its opaque ID for teardown.
+cleanup.
 
 Run `up` in the foreground. It prints a versioned JSON result after startup,
 with the run ID, revision, status, listener origins, workload endpoints and log path, then keeps
@@ -153,15 +196,19 @@ shutdown. Ctrl-C, an elapsed TTL, or an enabled tree-disappearance policy also
 drains the run.
 
 ```sh
-sbx up --tree "$checkout" --run-store "$run_store" --grant-store "$grant_dir"
-sbx ls --tree "$checkout" --run-store "$run_store"
-sbx check "$run_id" --tree "$checkout" --run-store "$run_store"
-sbx logs "$run_id" --tree "$checkout" --run-store "$run_store"
-sbx down "$run_id" --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
-sbx gc --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
-sbx gc --apply --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
+sbx up --tree "$checkout"
+# In a second terminal, using the same tree and run store
+sbx ls --tree "$checkout"
+sbx check --tree "$checkout"
+sbx logs "$run_id" --tree "$checkout"
+sbx down --tree "$checkout"
+sbx gc --tree "$checkout"
+sbx gc --apply --tree "$checkout"
 ```
 
+`check` and `down` select the tree's sole active run when the ID is omitted.
+If several runs match, use `ls` to find the opaque run ID and supply it to
+`check` or `down`. An explicit ID also selects retained journal records.
 `ls --all` lists the selected store. Status becomes `unknown` when the latest
 readiness evidence expires. Logs capture bounded native output and recent
 container output when the engine logging driver supports reading it.
@@ -182,6 +229,11 @@ The runtime uses preloaded Linux images, a run-owned bridge, named volumes and
 engine-assigned publications on `127.0.0.1`. Compose healthchecks use an explicit
 `CMD` argv list. Container image builds and pulls are unavailable here.
 [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/)
+
+Commands write versioned JSON results to stdout and JSON errors to stderr.
+Progress and operator prompts go to stderr. Exit 0 indicates success, 1
+indicates an operational or check failure, and 2 indicates invalid input,
+configuration or missing approval.
 
 Native workloads on macOS and Linux get a private home and temporary directory,
 declared environment values, and approved executable paths. Run native programs

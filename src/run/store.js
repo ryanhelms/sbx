@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { link, lstat, open, readdir, realpath, rename, rm } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { link, lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DiscoveryError } from '../errors.js';
 import { isWithin, readText } from '../files.js';
@@ -103,8 +103,16 @@ function checkRecord(run, id, storeId) {
   return run;
 }
 
-export async function openRunStore(input, { initialize = false, roots = [] } = {}) {
+export async function openRunStore(input, { initialize = false, create = false, roots = [] } = {}) {
   if (typeof input !== 'string' || !isAbsolute(input)) throw invalidStore();
+  if (initialize && create) {
+    const parent = await ownedDirectory(dirname(input), 'RUN_STORE');
+    const candidate = join(parent.path, basename(input));
+    if (roots.some((root) => isWithin(root, candidate) || isWithin(root, resolve(input)))) throw invalidStore();
+    await mkdir(candidate, { mode: 0o700 }).catch((error) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+  }
   const directory = await ownedDirectory(input, 'RUN_STORE');
   const path = directory.path;
   const info = await lstat(input);
@@ -210,6 +218,23 @@ export async function openRunStore(input, { initialize = false, roots = [] } = {
       }
     },
   };
+}
+
+export async function selectRun(store, tree, id) {
+  if (id !== undefined) {
+    const record = await store.read(id);
+    if (record.tree !== tree) throw new DiscoveryError('RUN_TREE_MISMATCH', 'The run belongs to a different tree.');
+    return record;
+  }
+  let selected;
+  for (const candidate of await store.ids()) {
+    const record = await store.read(candidate);
+    if (record.tree !== tree || ['stopped', 'failed'].includes(record.status)) continue;
+    if (selected) throw new DiscoveryError('RUN_AMBIGUOUS', 'Several runs match this tree. Use ls to find and provide a run ID.');
+    selected = record;
+  }
+  if (!selected) throw new DiscoveryError('RUN_NOT_FOUND', 'No active run matches this tree. Provide an ID to select a recorded run.');
+  return selected;
 }
 
 export async function scopedTree(tree) {

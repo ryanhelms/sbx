@@ -1,3 +1,6 @@
+import { lstat } from 'node:fs/promises';
+import { DiscoveryError } from '../errors.js';
+import { defaultGrantStore, defaultRunStore } from '../stores.js';
 import { checkRun } from './checks.js';
 import { dockerBackend } from './docker.js';
 import { RunError } from './errors.js';
@@ -5,10 +8,26 @@ import { readRunLog } from './logs.js';
 import { processAdapter } from './processes.js';
 import { listRuns, runWorkloads } from './runtime.js';
 import { collectRuns, downRun } from './supervisor.js';
-import { runVersion } from './store.js';
+import { runVersion, scopedTree } from './store.js';
+
+const absent = (path) => lstat(path).then(() => false, (error) => {
+  if (error.code === 'ENOENT') return true;
+  throw error;
+});
+
+// The default run store appears with the first `up`. A store the caller names must exist.
+async function beforeFirstRun(command, values) {
+  if (!values.all) await scopedTree(values.tree);
+  if (command === 'ls') return { version: runVersion, runs: [] };
+  if (command === 'gc') return { version: runVersion, apply: Boolean(values.apply), candidates: [], results: [] };
+  throw new DiscoveryError('RUN_NOT_FOUND', 'No run has been recorded yet.');
+}
 
 export async function runCommand(command, values, id, launcher, onReady) {
-  const options = { store: values['run-store'], tree: values.tree, all: values.all, id };
+  const options = { store: values['run-store'] ?? defaultRunStore(), tree: values.tree, all: values.all, id };
+  if (command !== 'up' && values['run-store'] === undefined && await absent(options.store)) {
+    return beforeFirstRun(command, values);
+  }
   if (command === 'ls') return listRuns(options);
   if (command === 'logs') return readRunLog(options);
   if (command === 'check') return checkRun(options);
@@ -22,8 +41,11 @@ export async function runCommand(command, values, id, launcher, onReady) {
       process.on('SIGTERM', cancel);
       try {
         let reported = false;
-        const { record, issues } = await runWorkloads(values, { launcher, grantStore: values['grant-store'] },
-          { ...options, engine, signal: stop.signal, onReady: (result) => { reported = true; onReady(result); } });
+        const authority = { launcher, grantStore: values['grant-store'] ?? defaultGrantStore() };
+        const { record, issues } = await runWorkloads(values, authority, {
+          ...options, engine, createStore: values['run-store'] === undefined, signal: stop.signal,
+          onReady: (result) => { reported = true; onReady(result); },
+        });
         if (issues.length) throw new RunError('RUN_CLEANUP_PENDING', 'The run stopped with cleanup pending.',
           { runId: record.id, log: record.summary?.log, issues });
         if (reported) return undefined;

@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { defaultGrantStore } from '../stores.js';
 import { checkTrust, enrollTrust, reviewTrust, revokeTrust } from './index.js';
 import { deny } from './identity.js';
 
@@ -15,7 +16,7 @@ async function operatorInput(prompt) {
 }
 
 export async function trustCommand(action, options, launcher) {
-  const { 'grant-store': grantStore, 'linked-root': linkedRoots, 'exec-dir': executableDirs, ...plan } = options;
+  const { 'grant-store': grantStore = defaultGrantStore(), 'linked-root': linkedRoots, 'exec-dir': executableDirs, ...plan } = options;
   const authority = { grantStore, linkedRoots, executableDirs, launcher };
   switch (action) {
     case 'review':

@@ -8,7 +8,7 @@ import { DiscoveryError } from '../errors.js';
 import { readText } from '../files.js';
 import { RunError } from './errors.js';
 import { generationHeader, loopback, openLoopback, requestOptions, runHeader, workloadHeader } from './gateway.js';
-import { openRunStore, runVersion, scopedTree } from './store.js';
+import { openRunStore, runVersion, scopedTree, selectRun } from './store.js';
 import { references } from './values.js';
 
 const validPort = (value) => Number.isInteger(value) && value > 0 && value <= 65535;
@@ -104,11 +104,11 @@ function receive(send, options, consume) {
   });
 }
 
-export async function checkRun({ store: path, tree: input, id }) {
+export async function checkRun({ store: path, tree: input, id: requested }) {
   const tree = await scopedTree(input);
   const store = await openRunStore(path, { roots: [tree] });
-  const run = await store.read(id);
-  if (run.tree !== tree) throw new DiscoveryError('RUN_TREE_MISMATCH', 'The run belongs to a different tree.');
+  const run = await selectRun(store, tree, requested);
+  const { id } = run;
   if (!run.managed || !['ready', 'degraded', 'unknown'].includes(run.status)) throw controlFailure('CHECK_UNAVAILABLE');
   let info;
   try {

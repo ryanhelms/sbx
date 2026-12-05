@@ -8,20 +8,25 @@ import { RunError } from '../src/run/errors.js';
 
 const usage = `Usage:
   ${commandName} inventory [--tree <directory>] [--compose <file>]
+  ${commandName} doctor [--tree <directory>] [--config <file>] [--profile <name>] [--docker-socket <path>]
   ${commandName} validate [--tree <directory>] [--config <file>] [--profile <name>]
   ${commandName} plan [--explain] [--tree <directory>] [--config <file>] [--profile <name>]
   ${commandName} init [--write] [--tree <directory>] [--config <file>] [--profile <name>]
-  ${commandName} trust <review|enroll> --grant-store <directory> [--tree <directory>] [--config <file>] [--profile <name>]
+  ${commandName} trust <review|enroll> [--grant-store <directory>] [--tree <directory>] [--config <file>] [--profile <name>]
       [--linked-root <directory>]... [--exec-dir <directory>]...
-  ${commandName} trust check --grant-store <directory> [--tree <directory>] [--config <file>] [--profile <name>]
-  ${commandName} trust revoke --grant-store <directory> [--tree <directory>]
-  ${commandName} up --grant-store <directory> --run-store <directory> [--tree <directory>] [--config <file>]
+  ${commandName} trust check [--grant-store <directory>] [--tree <directory>] [--config <file>] [--profile <name>]
+  ${commandName} trust revoke [--grant-store <directory>] [--tree <directory>]
+  ${commandName} up [--grant-store <directory>] [--run-store <directory>] [--tree <directory>] [--config <file>]
       [--profile <name>] [--docker-socket <path>]
-  ${commandName} ls --run-store <directory> [--tree <directory> | --all]
-  ${commandName} check <run-id> --run-store <directory> [--tree <directory>]
-  ${commandName} logs <run-id> --run-store <directory> [--tree <directory>]
-  ${commandName} down <run-id> --run-store <directory> [--tree <directory>] [--docker-socket <path>]
-  ${commandName} gc --run-store <directory> [--tree <directory>] [--docker-socket <path>] [--apply]`;
+  ${commandName} ls [--run-store <directory>] [--tree <directory> | --all]
+  ${commandName} check [<run-id>] [--run-store <directory>] [--tree <directory>]
+  ${commandName} logs <run-id> [--run-store <directory>] [--tree <directory>]
+  ${commandName} down [<run-id>] [--run-store <directory>] [--tree <directory>] [--docker-socket <path>]
+  ${commandName} gc [--run-store <directory>] [--tree <directory>] [--docker-socket <path>] [--apply]
+
+Grant store defaults to ~/.${commandName}-grants. Run store defaults to ~/.${commandName}-runs.
+Use ${commandName} ls to find the run ID when several runs match a tree.
+Command results use versioned JSON. Errors and progress go to stderr.`;
 const options = {
   tree: { type: 'string' }, compose: { type: 'string' }, config: { type: 'string' },
   profile: { type: 'string' }, explain: { type: 'boolean' }, write: { type: 'boolean' },
@@ -36,25 +41,30 @@ let command;
 try {
   const { values, positionals } = parseArgs({ options, allowPositionals: true });
   if (values.help || process.argv.length === 2) {
-    console.log(usage);
+    console.log(values.json ? JSON.stringify({ version: inventoryVersion, usage }) : usage);
   } else {
     [command] = positionals;
     const action = positionals[1];
     const isTrust = command === 'trust';
+    const isDoctor = command === 'doctor';
     const isCleanup = command === 'down' || command === 'gc';
     const isRun = isCleanup || ['up', 'ls', 'logs', 'check'].includes(command);
     const review = ['review', 'enroll'].includes(action);
     const trustFlags = values['linked-root'] || values['exec-dir'];
     const invalidTrust = isTrust
-      ? !['review', 'enroll', 'check', 'revoke'].includes(action) || !values['grant-store'] ||
+      ? !['review', 'enroll', 'check', 'revoke'].includes(action) ||
         (!review && trustFlags) || (action === 'revoke' && (values.compose || values.config || values.profile))
-      : trustFlags || (command === 'up' ? !values['grant-store'] : values['grant-store']);
+      : trustFlags || (command !== 'up' && values['grant-store']);
     const invalidRun = isRun
-      ? !values['run-store'] || (command !== 'up' && (values.compose || values.config || values.profile)) ||
+      ? (command !== 'up' && (values.compose || values.config || values.profile)) ||
         (values['docker-socket'] && !isCleanup && command !== 'up')
-      : values['run-store'] || values['docker-socket'];
-    if (positionals.length !== (isTrust || ['down', 'logs', 'check'].includes(command) ? 2 : 1) ||
-        !['inventory', 'init', 'validate', 'plan', 'trust', 'up', 'ls', 'logs', 'check', 'down', 'gc'].includes(command) ||
+      : values['run-store'] || (!isDoctor && values['docker-socket']);
+    const expectsAction = isTrust || command === 'logs';
+    const acceptsRunId = command === 'check' || command === 'down';
+    const validPositionals = expectsAction ? positionals.length === 2
+      : positionals.length === 1 || (acceptsRunId && positionals.length === 2);
+    if (!validPositionals ||
+        !['inventory', 'doctor', 'init', 'validate', 'plan', 'trust', 'up', 'ls', 'logs', 'check', 'down', 'gc'].includes(command) ||
         invalidRun || (values.apply && command !== 'gc') || (values.all && (command !== 'ls' || values.tree)) ||
         invalidTrust || Object.values(values).flat().includes('') || (command !== 'plan' && values.explain) ||
         (command !== 'init' && values.write) || (command === 'inventory' && (values.config || values.profile))) {
@@ -63,6 +73,10 @@ try {
     let result;
     if (command === 'inventory') {
       result = await readInventory({ tree: values.tree, compose: values.compose });
+    } else if (isDoctor) {
+      const { doctor } = await import('../src/run/doctor.js');
+      result = await doctor(values);
+      if (result.prerequisites.some(({ status }) => status === 'missing')) process.exitCode = 1;
     } else if (isTrust) {
       const { trustCommand } = await import('../src/trust/cli.js');
       result = await trustCommand(action, values, fileURLToPath(import.meta.url));
