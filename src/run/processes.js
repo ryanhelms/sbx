@@ -71,9 +71,10 @@ export function processAdapter() {
       });
       for (const stream of [child.stdout, child.stderr]) stream.on('data', log);
       child.on('error', () => started.resolve(false));
-      child.on('message', ({ pid, ...result }) => {
+      child.on('message', ({ pid, guard, ...result }) => {
         if (pid) {
           handle.pid = pid;
+          handle.guard = guard;
           started.resolve(true);
         } else {
           handle.result = result;

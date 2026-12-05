@@ -9,6 +9,7 @@ import { containerLauncher } from './containers.js';
 import { RunError } from './errors.js';
 import { fixtureFields, listenerTLS, loadFixture, privateOutput } from './exports.js';
 import { startGateway } from './gateway.js';
+import { listenerVerifier, ownershipCode } from './ownership.js';
 import { edgesOf, prepareRuntime, targetOf } from './preflight.js';
 import { processAdapter } from './processes.js';
 import { automaticPort, dockerHealth, probeEndpoint, problem, untilReady } from './probes.js';
@@ -17,6 +18,10 @@ import { superviseRun } from './supervisor.js';
 import { references, runtimeValues } from './values.js';
 
 const evidenceLifetime = 4_000;
+// How old a successful ownership observation may be. Supervision renews it well inside the time a
+// forwarded request accepts, so requests seldom wait for a lookup.
+const supervisionAge = 1_000;
+const forwardAge = 2_000;
 const timeout = (value, fallback) => Math.min(value ?? fallback, 2 ** 31 - 1);
 const toObject = (map) => Object.fromEntries(map);
 const checkTimeout = (value) => Math.min(value ?? 5_000, 30_000);
@@ -46,9 +51,10 @@ export async function listRuns({ store: path, tree: input, clock = Date.now, all
 
 export function runWorkloads(options, authority, runtime) {
   const processes = processAdapter();
+  const verifyListener = listenerVerifier(runtime.verifyListener);
   return superviseRun(options, authority, {
     ...runtime, managed: true, processes, preflight: (plan, executables) => prepareRuntime(plan, executables, runtime.engine),
-  }, (checked) => execute(checked, options, authority, runtime, processes));
+  }, (checked) => execute(checked, options, authority, runtime, processes, verifyListener));
 }
 
 function comparable(plan) {
@@ -56,7 +62,7 @@ function comparable(plan) {
   return JSON.stringify({ workloads, inputs, jobs, instance, routes, checks, overlay, source: plan.inventory.source });
 }
 
-async function execute({ plan, executables, run, prepared, log }, options, authority, runtime, processes) {
+async function execute({ plan, executables, run, prepared, log }, options, authority, runtime, processes, verifyListener) {
   const { root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure, builds, routeTargets } = prepared;
   const { engine, clock = Date.now, onReady, pollMs = 250 } = runtime;
   const endpoints = new Map();
@@ -104,7 +110,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
   function publish(status, reason = null, step) {
     const observedAt = clock();
     lastSummary = {
-      endpoints: [...endpoints.values()].flat().map(({ token, ...endpoint }) => endpoint),
+      endpoints: [...endpoints.values()].flat(),
       listeners: [...listeners.values()].map(({ id, host, port, origin }) => ({ id, host, port, origin })),
       log: run.logPath, buildGeneration, jobs: toObject(jobStates),
       workloads: toObject(new Map([...live].map(([id, current]) =>
@@ -285,11 +291,10 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       const port = await automaticPort(new Set([current.previousPort, ...current.triedPorts]));
       current.triedPorts.add(port);
       current.endpoint = makeEndpoint(workload, { port, host: '127.0.0.1', protocol: 'tcp' });
-      current.token = randomUUID();
       endpoints.set(id, [current.endpoint]);
     }
     const settings = endpoint ? {
-      SBX_HOST: '127.0.0.1', SBX_PORT: String(current.endpoint.port), SBX_WORKLOAD_TOKEN: current.token,
+      SBX_HOST: '127.0.0.1', SBX_PORT: String(current.endpoint.port),
     } : {};
     if (fixtureFields(workload).length) {
       current.exports = await privateOutput(tmp, 'fixture');
@@ -301,7 +306,8 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
   }
 
   async function awaitReadiness(workload, current) {
-    if (current.readyAt !== undefined && clock() - current.readyAt < evidenceLifetime && !current.child?.result) return;
+    if (current.readyAt !== undefined && clock() - current.readyAt < evidenceLifetime && !current.child?.result &&
+        !await nativeOwnershipFailure(workload.id, current, supervisionAge)) return;
     while (true) {
       try {
         await untilReady((probeSignal) => inspect(workload, current, probeSignal), workload.id, signal,
@@ -338,7 +344,9 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
 
   async function inspect(workload, current, attempt) {
     const { id, probe } = workload;
-    if (current.child?.result) return problem('WORKLOAD_EXITED', id, current.child.result.code);
+    if (current.child?.result) {
+      return problem('WORKLOAD_EXITED', id, current.child.result.code);
+    }
     if (current.id) {
       const health = probe?.kind === 'argv' || probe && !probe.kind && !probe.disabled && probe.test?.[0] !== 'NONE';
       const visible = await inspectPublication(id, current, health);
@@ -346,6 +354,9 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       if (!visible.running) return problem('WORKLOAD_EXITED', id, visible.exitCode);
       if (health && visible.health !== 'healthy') return problem('PROBE_FAILED', id);
     }
+    const ownership = await nativeOwnershipFailure(id, current,
+      current.readyAt === undefined ? 0 : supervisionAge);
+    if (ownership) return ownership;
     if (current.child || ['http', 'tcp'].includes(probe?.kind)) {
       const failure = await probeEndpoint(workload, current, values, attempt);
       if (failure) return problem(failure, id);
@@ -364,11 +375,28 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
     return null;
   }
 
-  async function endpointFor(id) {
+  async function nativeOwnershipFailure(id, current, maxAge = 0) {
+    if (!current.child || !current.endpoint) return;
+    try {
+      if (await verifyListener(current.child, current.endpoint.port, signal, maxAge)) {
+        current.ownershipFailure = undefined;
+        return;
+      }
+      current.ownershipFailure = problem(ownershipCode, id);
+    } catch {
+      current.ownershipFailure = Object.assign(problem(ownershipCode, id), { unavailable: true });
+    }
+    return current.ownershipFailure;
+  }
+
+  async function endpointFor(id, maxAge = forwardAge) {
     const current = live.get(id);
     const endpoint = endpoints.get(id)?.find(({ protocol }) => protocol === 'tcp');
-    if (!current || !endpoint || current.readyAt === undefined) return undefined;
-    const stillCurrent = () => !signal.aborted && live.get(id) === current && !current.child?.result;
+    if (!current || !endpoint || current.readyAt === undefined || current.child?.result) return undefined;
+    const stillCurrent = () => !signal.aborted && live.get(id) === current && !current.child?.result &&
+      !current.ownershipFailure;
+    const ownership = await nativeOwnershipFailure(id, current, maxAge);
+    if (ownership) throw ownership;
     if (!stillCurrent()) return undefined;
     if (current.id) {
       // Concurrent requests can share an in-flight Docker identity inspection.
@@ -378,7 +406,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       const visible = await current.publicationCheck;
       if (!visible?.running || !stillCurrent()) return undefined;
     }
-    return { ...endpoint, token: current.token, current: stillCurrent };
+    return { ...endpoint, current: stillCurrent, failure: () => current.ownershipFailure?.code };
   }
 
   async function launchListeners() {
@@ -407,6 +435,10 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
     } catch {
       throw new RunError('CHECK_APPROVAL', 'The run plan or grant changed.');
     }
+    // Checks judge the run as it is now, including what they reach through a listener.
+    for (const [id, current] of live) {
+      if (current.readyAt !== undefined && !current.child?.result) await nativeOwnershipFailure(id, current);
+    }
     const checks = [];
     for (const check of plan.checks) {
       batchSignal.throwIfAborted();
@@ -415,6 +447,13 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       let result;
       try {
         if (check.argv) {
+          const direct = new Set([...check.argv, ...Object.values(check.environment)].flatMap(references)
+            .filter(({ phase, target }) => phase === 'hostEndpoint' && workloads.get(target)?.run === 'native')
+            .map(({ target }) => target));
+          for (const id of direct) {
+            // No endpoint means the workload is gone or not ready; a lost one throws its own code.
+            if (!await endpointFor(id, 0)) throw problem('CHECK_UNAVAILABLE', id);
+          }
           const workload = { id: check.id, location: check.location, cwd: '.',
             environment: Object.entries(check.environment).map(([key, value]) => ({ key, value, location: check.location })) };
           const child = await startProcess(workload, 'check', values.argv(check.argv, workload), {}, attempt);
@@ -423,11 +462,12 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
             : exit ? { code: 'CHECK_EXIT', exitCode: exit.code } : { code: 'CHECK_TIMEOUT' };
         } else {
           result = await httpAssertion(check, values, ({ phase, target }) =>
-            phase === 'listener' ? listeners.get(target) : endpointFor(target), attempt, run);
+            phase === 'listener' ? listeners.get(target) : endpointFor(target, 0), attempt, run);
         }
       } catch (error) {
         batchSignal.throwIfAborted();
-        result = { code: deadline.aborted ? 'CHECK_TIMEOUT' : error.code === 'CHECK_BODY_LIMIT' ? error.code : 'CHECK_UNAVAILABLE' };
+        result = { code: [ownershipCode, 'CHECK_BODY_LIMIT'].includes(error.code) ? error.code :
+          deadline.aborted ? 'CHECK_TIMEOUT' : 'CHECK_UNAVAILABLE' };
       }
       checks.push({ id: check.id, kind: check.argv ? 'argv' : 'http', status: result.code ? 'failed' : 'passed',
         ...result, ...(result.code && { location: check.location }) });
@@ -635,7 +675,8 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       const evidence = await health();
       const buildReason = buildFailure?.code === 'BUILD_RESTORE_PENDING' ? buildFailure.code : buildFailure && 'BUILD_FAILED';
       const reason = buildReason ?? reloadFailure?.code ?? evidence?.code;
-      await publish(reason === 'RESOURCE_UNKNOWN' ? 'unknown' : reason ? 'degraded' : 'ready', reason, evidence?.step);
+      await publish(reason === 'RESOURCE_UNKNOWN' || reason === ownershipCode && evidence?.unavailable
+        ? 'unknown' : reason ? 'degraded' : 'ready', reason, evidence?.step);
       await captureContainerLogs();
     }
   } catch (error) {

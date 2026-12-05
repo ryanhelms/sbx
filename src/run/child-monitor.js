@@ -32,6 +32,7 @@ if (process.send) {
     let draining = false;
     guard.on('message', (message) => {
       if (message.draining) draining = true;
+      else if (message.pid) send({ pid: message.pid, guard: guard.pid });
       else send(message);
     });
     guard.on('error', () => send({ spawnFailed: true }));

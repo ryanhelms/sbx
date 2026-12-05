@@ -158,7 +158,6 @@ async function makeTree(copy, linked = false, status = 200) {
   await writeFile(join(tree, 'sandbox.yaml'), JSON.stringify(overlay(status)));
   await writeFile(join(tree, 'clock.cjs'), `
     require('node:http').createServer((_request, response) => {
-      response.setHeader('x-sbx-workload-token', process.env.SBX_WORKLOAD_TOKEN);
       response.end('quarter hour');
     }).listen(Number(process.env.SBX_PORT), '127.0.0.1');
   `);

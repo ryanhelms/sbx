@@ -8,7 +8,7 @@ import { references, unsupported } from './values.js';
 export const edgesOf = (workload) => [...workload.dependencies, ...workload.references];
 export const targetOf = (edge) => edge.effectiveTarget ?? edge.target;
 const managedEnv = new Set(['HOME', 'TMPDIR', 'TMP', 'TEMP', 'SBX_RUN_ID', 'SBX_HOST', 'SBX_PORT',
-  'SBX_WORKLOAD_TOKEN', 'SBX_BUILD_STAGE', 'SBX_FIXTURE_EXPORTS', 'SBX_TLS_DIR', 'SBX_TLS_OUTPUT']);
+  'SBX_BUILD_STAGE', 'SBX_FIXTURE_EXPORTS', 'SBX_TLS_DIR', 'SBX_TLS_OUTPUT']);
 
 // Publishing and restoring replace each output as a whole, so an output must not hold anything the run reads.
 function protectSources(plan, root, workloads, builds) {

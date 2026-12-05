@@ -238,12 +238,33 @@ configuration or missing approval.
 Native workloads on macOS and Linux get a private home and temporary directory,
 declared environment values, and approved executable paths. Run native programs
 in the foreground so their descendants stay in the supervised process group.
-Native TCP endpoints use automatic ports and receive `SBX_HOST`,
-`SBX_PORT` and a per-launch `SBX_WORKLOAD_TOKEN`. Return that token in the
-`X-Sbx-Workload-Token` response header for an HTTP readiness probe. For TCP
-readiness, send the token followed by a newline at connection start. Exit 98
-after a bind collision to request a retry with a fresh port. The readiness token
-identifies the launched workload. Application authentication is separate.
+Configure the app to bind to `127.0.0.1` and its automatically assigned port
+using `SBX_HOST`, `SBX_PORT`, or typed arguments such as
+`${services.dial.hostPort}`. Exit 98 after a bind collision to request a retry
+with a fresh port. HTTP readiness uses the app's ordinary response status.
+TCP readiness opens a connection without expecting a greeting.
+
+The supervisor verifies that each listening socket that could accept
+connections on the assigned loopback address and port is held by the workload or a descendant in its
+supervised process group. The check includes wildcard and potentially
+dual-stack sockets and multiple listeners using the same port. Readiness at
+startup and every `sbx check` do not reuse an earlier result; they make a new
+observation or join one already running. While the run serves,
+supervision renews it about once a second, and the gateway forwards on a
+success no more than two seconds old, because one lookup takes far longer
+than a request. Missing or foreign listeners make the run degraded. Unreadable evidence
+makes it unknown. Both fail with `ENDPOINT_OWNERSHIP`. The gateway rejects the
+request or WebSocket upgrade with HTTP 503 and `X-Sbx-Error-Code`. Linux needs
+readable IPv4 and IPv6 TCP tables and process information in procfs. macOS
+uses the system `nettop` and `lsof` tools.
+
+This is an operating-system snapshot. A listener that is replaced can receive
+forwarded requests for up to two seconds, until the next observation, and
+existing streams can outlive their listener.
+The check does not authenticate application content, establish exclusive
+custody of a socket descriptor shared between processes, or limit where
+native programs can bind. Use application authentication where needed.
+Cleanup uses the supervisor’s process handles independently of these lookups.
 
 Jobs run in dependency order across `build`, `beforeReady` and `afterReady`.
 A skipped conditional job satisfies dependencies. A warned failure appears in
@@ -271,10 +292,9 @@ reloads. Declare routes in the overlay. Exact matches win, followed by the
 longest matching segment prefix. A prefix can be stripped without changing the
 query string. Use `reject` for a local status response or `websocket: true` to
 allow an HTTP/1.1 upgrade. A native target must pass an HTTP readiness probe
-and return `X-Sbx-Workload-Token` on forwarded responses, including WebSocket
-handshakes. A container target needs one published TCP port. The gateway
-supplies `X-Sbx-Run-Id` and `X-Sbx-Run-Generation` on verified responses and
-removes the native workload token.
+and the listener ownership check. A container target needs one published TCP
+port. The gateway supplies `X-Sbx-Run-Id` and `X-Sbx-Run-Generation` on
+verified responses.
 
 ```yaml
 instance:
@@ -314,7 +334,8 @@ files and declared file inputs outside build outputs.
 
 `sbx check` runs the chosen live run's approved checks and reports each result
 separately from readiness. HTTP checks require a managed listener or service
-origin. They verify run or workload identity, default to GET and status 200,
+origin. They verify the gateway's run ID and generation or the service's
+endpoint ownership, default to GET and status 200,
 and accept an optional `bodyIncludes` assertion over a response of up to 1 MiB.
 HTTP status and assertion results are reported without response bodies. Use a
 bounded argv check with `authenticated: true` and declared environment bindings
@@ -340,6 +361,8 @@ with Engine 28+. The Docker test defaults to `/var/run/docker.sock`. For
 Docker Desktop on macOS, the per-user socket can be selected explicitly.
 
 ```sh
+SBX_TEST_DOCKER=1 node --test test/docker.test.js
+# With an explicitly selected Docker Desktop socket
 SBX_TEST_DOCKER=1 SBX_TEST_DOCKER_SOCKET="$HOME/.docker/run/docker.sock" node --test test/docker.test.js
 ```
 

@@ -3,6 +3,7 @@ import { get as httpsGet } from 'node:https';
 import { createConnection, createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RunError } from './errors.js';
+import { ownershipCode } from './ownership.js';
 import { references, unsupported } from './values.js';
 
 export async function automaticPort(exclude) {
@@ -24,6 +25,7 @@ export function problem(code, step, exitCode) {
     RESOURCE_UNKNOWN: 'The required resource could not be verified.',
     WORKLOAD_EXITED: 'The workload exited before it could provide current readiness.',
     PROBE_IDENTITY: 'The endpoint did not identify this workload lifetime.',
+    [ownershipCode]: 'The run could not verify ownership of every listener on the assigned endpoint.',
     PROBE_FAILED: 'The readiness probe failed before its deadline.',
     DEPENDENCY_FAILED: 'A scheduled dependency did not succeed.',
     JOB_FAILED: 'The job exited unsuccessfully.',
@@ -79,7 +81,7 @@ export function validateProbe(workload) {
   if (!probe.kind) dockerHealth(workload);
 }
 
-function tcp(port, token, signal) {
+function tcp(port, signal) {
   return new Promise((resolve) => {
     const socket = createConnection({ host: '127.0.0.1', port, signal });
     const finish = (reason) => {
@@ -88,37 +90,23 @@ function tcp(port, token, signal) {
     };
     socket.once('error', () => finish('PROBE_FAILED'));
     socket.once('end', () => finish('PROBE_FAILED'));
-    if (!token) {
-      socket.once('connect', () => finish(null));
-      return;
-    }
-    const greeting = Buffer.from(token + '\n');
-    let offset = 0;
-    socket.on('data', (chunk) => {
-      const count = Math.min(chunk.length, greeting.length - offset);
-      if (!greeting.subarray(offset, offset + count).equals(chunk.subarray(0, count))) {
-        return finish('PROBE_IDENTITY');
-      }
-      offset += count;
-      if (offset === greeting.length) finish(null);
-    });
+    socket.once('connect', () => finish(null));
   });
 }
 
-function request(url, token, signal) {
+function request(url, signal) {
   return new Promise((resolve) => {
     const get = url.protocol === 'https:' ? httpsGet : httpGet;
     const req = get(url, { agent: false, signal }, (res) => {
       res.destroy();
-      if (token && res.headers['x-sbx-workload-token'] !== token) resolve('PROBE_IDENTITY');
-      else resolve(res.statusCode >= 200 && res.statusCode < 300 ? null : 'PROBE_FAILED');
+      resolve(res.statusCode >= 200 && res.statusCode < 300 ? null : 'PROBE_FAILED');
     });
     req.on('error', () => resolve('PROBE_FAILED'));
   });
 }
 
 export async function probeEndpoint(workload, live, values, signal) {
-  const { endpoint, token } = live;
+  const { endpoint } = live;
   if (!endpoint) return null;
   const { probe } = workload;
   if (probe?.kind === 'http') {
@@ -130,9 +118,9 @@ export async function probeEndpoint(workload, live, values, signal) {
     try { url = new URL(address); } catch { return 'PROBE_IDENTITY'; }
     if (!endpoint.origin || url.origin !== endpoint.origin || url.username || url.password ||
         url.hostname !== '127.0.0.1') return 'PROBE_IDENTITY';
-    return request(url, token, signal);
+    return request(url, signal);
   }
-  return tcp(endpoint.port, token, signal);
+  return tcp(endpoint.port, signal);
 }
 
 export async function untilReady(check, step, signal, timeout, terminal = ['WORKLOAD_EXITED', 'RESOURCE_MISSING']) {

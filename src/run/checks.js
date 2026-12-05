@@ -7,7 +7,8 @@ import { writeFile } from 'node:fs/promises';
 import { DiscoveryError } from '../errors.js';
 import { readText } from '../files.js';
 import { RunError } from './errors.js';
-import { generationHeader, loopback, openLoopback, requestOptions, runHeader, workloadHeader } from './gateway.js';
+import { errorHeader, generationHeader, loopback, openLoopback, requestOptions, runHeader } from './gateway.js';
+import { ownershipCode } from './ownership.js';
 import { openRunStore, runVersion, scopedTree, selectRun } from './store.js';
 import { references } from './values.js';
 
@@ -163,6 +164,7 @@ export async function httpAssertion(check, values, getTarget, signal, run) {
     return { code: 'CHECK_IDENTITY' };
   }
   const url = new URL(target.origin);
+  if (target.current && !target.current()) return { code: target.failure?.() ?? 'CHECK_IDENTITY' };
   const send = url.protocol === 'https:' ? secureRequest : request;
   return receive(send, {
     ...requestOptions(url, target), path: suffix || '/', headers: { host: url.host },
@@ -170,15 +172,18 @@ export async function httpAssertion(check, values, getTarget, signal, run) {
   }, async (res) => {
     const identified = managed.phase === 'listener'
       ? res.headers[runHeader] === run.id && res.headers[generationHeader] === run.generation
-      : (!target.token || res.headers[workloadHeader] === target.token) && target.current();
-    if (!identified) return { code: 'CHECK_IDENTITY' };
+      : target.current();
+    if (!identified) return { code: target.failure?.() ?? 'CHECK_IDENTITY' };
+    if (managed.phase === 'listener' && res.statusCode === 503 && res.headers[errorHeader] === ownershipCode) {
+      return { code: ownershipCode };
+    }
     const actualStatus = res.statusCode;
     const expectedStatus = check.status ?? 200;
     if (actualStatus !== expectedStatus) return { code: 'CHECK_STATUS', actualStatus, expectedStatus };
     if (check.bodyIncludes !== undefined && !(await readBody(res)).includes(check.bodyIncludes)) {
       return { code: 'CHECK_BODY', actualStatus, expectedStatus };
     }
-    if (target.current && !target.current()) return { code: 'CHECK_IDENTITY' };
+    if (target.current && !target.current()) return { code: target.failure?.() ?? 'CHECK_IDENTITY' };
     return { actualStatus, expectedStatus };
   });
 }
