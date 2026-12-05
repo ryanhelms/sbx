@@ -1,7 +1,8 @@
 # sbx
 
 Compile a plan for a disposable development instance from a directory’s runtime
-files. The alpha can discover, validate, explain, and approve plans. The name is provisional,
+files. The alpha can discover, validate, explain, and approve plans and reconcile
+journaled runs. The name is provisional,
 the npm package is private, and a license has yet to be chosen.
 ([#8](https://github.com/ryanhelms/sbx/issues/8))
 
@@ -46,7 +47,8 @@ boolean settings, and literal DNS names of declared container dependencies. It
 maps declared publications to assigned loopback ports, requests a run-owned
 private network, and uses ephemeral named volumes. Explicit non-loopback
 addresses, bind mounts, privileges, and other unsupported Compose attachments
-produce errors. The plan leaves allocation and execution to later phases.
+produce errors. The container supervisor allocates resources for supported plans
+after approval.
 
 | Official image | Default recipe |
 | --- | --- |
@@ -135,3 +137,45 @@ unrestricted access under that user can bypass approval by modifying the
 installation or policy or invoking tooling directly. Enforcing approval
 against hostile code requires a separate principal or VM that controls the
 launcher, policy, and engine.
+
+## Run journals and cleanup
+
+Use an existing operator-owned run directory with mode 0700, outside the checkout
+and separate from the grant store. The supervisor records the store, run,
+lifetime and resource identities before starting workloads. Each mutation locks
+one run. The journal survives process exit and retains a record of successful
+cleanup. Once a run has been allocated, use its opaque ID for teardown.
+
+```sh
+sbx down "$run_id" --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
+sbx gc --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
+sbx gc --apply --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
+```
+
+`down` and `gc` read the journal directly, so they also work after an overlay
+edit or grant revocation. Use the recorded canonical tree path if the tree has
+vanished. GC previews eligible runs by default and rechecks eligibility under
+the run lock for `--apply`. Unreachable engines leave cleanup pending. A create
+that Docker refuses with a client error is dropped from the journal. If no reply
+reached the journal, or the engine failed, the object may exist: cleanup reports
+the intent on every pass and leaves that object alone. Container and network cleanup use full
+Docker IDs. Docker uses `Name` as the local volume key. The supervisor allocates
+an opaque key and verifies the returned key, creation time and ownership labels
+before removal. Docker exposes inspection and deletion as separate operations.
+[Docker Engine API](https://docs.docker.com/reference/api/engine/version/v1.48/)
+
+The task 4 supervisor interface starts preloaded Linux images over an
+explicitly accepted local Unix socket. It supports a run-owned bridge, named
+volumes, and engine-assigned publications on `127.0.0.1`. The CLI currently
+exposes cleanup. The `up` command, native processes, jobs, probes, and live
+TTL enforcement belong to the next stage.
+[Docker port publishing](https://docs.docker.com/engine/network/port-publishing/)
+
+`npm test` skips Docker by default. To run the integration test with
+`busybox:1.37` already loaded locally, use Docker Engine 28+ or Docker Desktop
+with Engine 28+. The Docker test defaults to `/var/run/docker.sock`. For
+Docker Desktop on macOS, the per-user socket can be selected explicitly.
+
+```sh
+SBX_TEST_DOCKER=1 SBX_TEST_DOCKER_SOCKET="$HOME/.docker/run/docker.sock" node --test test/docker.test.js
+```

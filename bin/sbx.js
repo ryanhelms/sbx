@@ -13,12 +13,15 @@ const usage = `Usage:
   ${commandName} trust <review|enroll> --grant-store <directory> [--tree <directory>] [--config <file>] [--profile <name>]
       [--linked-root <directory>]... [--exec-dir <directory>]...
   ${commandName} trust check --grant-store <directory> [--tree <directory>] [--config <file>] [--profile <name>]
-  ${commandName} trust revoke --grant-store <directory> [--tree <directory>]`;
+  ${commandName} trust revoke --grant-store <directory> [--tree <directory>]
+  ${commandName} down <run-id> --run-store <directory> [--tree <directory>] [--docker-socket <path>]
+  ${commandName} gc --run-store <directory> [--tree <directory>] [--docker-socket <path>] [--apply]`;
 const options = {
   tree: { type: 'string' }, compose: { type: 'string' }, config: { type: 'string' },
   profile: { type: 'string' }, explain: { type: 'boolean' }, write: { type: 'boolean' },
   'grant-store': { type: 'string' }, 'linked-root': { type: 'string', multiple: true },
   'exec-dir': { type: 'string', multiple: true },
+  'run-store': { type: 'string' }, 'docker-socket': { type: 'string' }, apply: { type: 'boolean' },
   json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
 };
 
@@ -31,13 +34,20 @@ try {
     [command] = positionals;
     const action = positionals[1];
     const isTrust = command === 'trust';
+    const isCleanup = command === 'down' || command === 'gc';
     const review = ['review', 'enroll'].includes(action);
     const trustFlags = values['linked-root'] || values['exec-dir'];
     const invalidTrust = isTrust
       ? !['review', 'enroll', 'check', 'revoke'].includes(action) || !values['grant-store'] ||
         (!review && trustFlags) || (action === 'revoke' && (values.compose || values.config || values.profile))
       : values['grant-store'] || trustFlags;
-    if (positionals.length !== (isTrust ? 2 : 1) || !['inventory', 'init', 'validate', 'plan', 'trust'].includes(command) ||
+    const cleanupFlags = values['run-store'] || values['docker-socket'] || values.apply;
+    const invalidCleanup = isCleanup
+      ? !values['run-store'] || values.compose || values.config || values.profile || (command === 'down' && values.apply)
+      : cleanupFlags;
+    if (positionals.length !== (isTrust || command === 'down' ? 2 : 1) ||
+        !['inventory', 'init', 'validate', 'plan', 'trust', 'down', 'gc'].includes(command) ||
+        invalidCleanup ||
         invalidTrust || Object.values(values).flat().includes('') || (command !== 'plan' && values.explain) ||
         (command !== 'init' && values.write) || (command === 'inventory' && (values.config || values.profile))) {
       throw new DiscoveryError('INVALID_ARGUMENT', usage);
@@ -48,6 +58,10 @@ try {
     } else if (isTrust) {
       const { trustCommand } = await import('../src/trust/cli.js');
       result = await trustCommand(action, values, fileURLToPath(import.meta.url));
+    } else if (isCleanup) {
+      const { runCleanupCommand } = await import('../src/run/cli.js');
+      result = await runCleanupCommand(command, values, action);
+      if (result.issues?.length || result.results?.some(({ issues }) => issues.length)) process.exitCode = 1;
     } else {
       const { compilePlan, initOverlay } = await import('../src/plan/compiler.js');
       if (command === 'init') {
@@ -71,6 +85,8 @@ try {
       ? { code: 'DISCOVERY_FAILED', message: 'Could not complete inventory discovery.' }
       : command === 'trust'
         ? { code: 'TRUST_FAILED', message: 'Could not complete the trust operation.' }
+        : command === 'down' || command === 'gc'
+          ? { code: error.code ?? 'RUN_FAILED', message: 'Could not complete run reconciliation.' }
         : { code: 'PLAN_FAILED', message: 'Could not complete plan compilation.' };
   console.error(JSON.stringify({ version: inventoryVersion, error: problem }));
   process.exitCode = invalidInput ? 2 : 1;

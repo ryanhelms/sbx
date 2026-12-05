@@ -1,0 +1,186 @@
+import { Agent, request } from 'node:http';
+import { createConnection } from 'node:net';
+import { isAbsolute } from 'node:path';
+import { DiscoveryError } from '../errors.js';
+import { RunError } from './errors.js';
+
+const api = '/v1.48';
+const maxResponse = 2 * 1024 * 1024;
+const fullId = /^[a-f0-9]{64}$/;
+const volumeId = /^workbench-run-[a-f0-9-]{36}-[a-f0-9-]{36}$/;
+const routes = { container: 'containers', volume: 'volumes', network: 'networks' };
+
+function objectPath(kind, id) {
+  if (!Object.hasOwn(routes, kind) || !(kind === 'volume' ? volumeId : fullId).test(id)) {
+    throw new RunError('OWNERSHIP_MISMATCH', 'Docker requires an exact recorded object ID.');
+  }
+  return `/${routes[kind]}/${encodeURIComponent(id)}`;
+}
+
+const unavailable = () => new RunError('ENGINE_UNAVAILABLE', 'Could not communicate with the accepted local Docker socket.');
+const unexpected = () => new RunError('ENGINE_RESPONSE', 'Docker returned an unexpected response.');
+
+export function dockerBackend(socketPath = '/var/run/docker.sock') {
+  if (!isAbsolute(socketPath) || socketPath.includes('\0')) {
+    throw new DiscoveryError('ENGINE_SOCKET', 'Use an absolute path to an explicitly accepted local Docker Unix socket.');
+  }
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  let opened = false;
+  let identity;
+  // Once identified, this command cannot reconnect to a replacement daemon.
+  agent.createConnection = (_options, callback) => {
+    if (opened) return callback(unavailable());
+    opened = true;
+    return createConnection({ path: socketPath });
+  };
+
+  async function apiRequest(method, path, data, statuses, timeout = 10_000) {
+    const body = data === undefined ? undefined : JSON.stringify(data);
+    return new Promise((resolve, reject) => {
+      const req = request({
+        socketPath, path: api + path, method, agent, signal: AbortSignal.timeout(timeout),
+        headers: body === undefined ? {} : {
+          'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body),
+        },
+      }, (response) => {
+        const chunks = [];
+        let size = 0;
+        response.on('error', () => reject(unavailable()));
+        response.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > maxResponse) req.destroy(unexpected());
+          else chunks.push(chunk);
+        });
+        response.on('end', () => {
+          if (!statuses.includes(response.statusCode)) {
+            // A client error is an answer: the request created nothing. Anything else leaves that open.
+            const refused = response.statusCode >= 400 && response.statusCode < 500;
+            reject(new RunError('ENGINE_OPERATION', 'Docker refused the requested operation.', { refused }));
+            return;
+          }
+          try {
+            const value = size && response.statusCode < 400 ? JSON.parse(Buffer.concat(chunks)) : null;
+            resolve({ status: response.statusCode, value });
+          } catch {
+            reject(unexpected());
+          }
+        });
+      });
+      req.on('error', (error) => reject(error instanceof RunError ? error : unavailable()));
+      req.end(body);
+    });
+  }
+
+  async function inspect(kind, id) {
+    const path = objectPath(kind, id);
+    if (kind === 'container') {
+      // An exact-ID summary exposes labels, state and ports without opening the container's config or filesystem.
+      const filter = encodeURIComponent(JSON.stringify({ id: [id] }));
+      const { value } = await apiRequest('GET', `/containers/json?all=1&filters=${filter}`, undefined, [200]);
+      if (!Array.isArray(value)) throw unexpected();
+      const item = value.find(({ Id }) => Id === id);
+      if (item) return {
+        id: item.Id, labels: item.Labels, running: ['running', 'paused', 'restarting'].includes(item.State),
+        ports: item.Ports,
+      };
+      return null;
+    }
+    const { value } = await apiRequest('GET', path, undefined, [200, 404]);
+    if (!value) return null;
+    if (kind === 'network') return { id: value.Id, labels: value.Labels };
+    return { id: value.Name, labels: value.Labels, stamp: value.CreatedAt };
+  }
+
+  async function confirm(kind, id, expected) {
+    const actual = await inspect(kind, id);
+    if (actual === null) return null;
+    if (actual.id !== expected.id || actual.stamp !== expected.stamp ||
+        !Object.entries(expected.labels).every(([key, value]) => actual.labels?.[key] === value)) {
+      throw new RunError('OWNERSHIP_MISMATCH', 'Docker ownership changed before mutation.');
+    }
+    return actual;
+  }
+
+  return {
+    close: () => agent.destroy(),
+    async identify() {
+      if (identity !== undefined) return identity;
+      const { value } = await apiRequest('GET', '/info', undefined, [200]);
+      if (value?.OSType !== 'linux' || Number(value.ServerVersion?.split('.')[0]) < 28 ||
+          !/^\d+\./.test(value.ServerVersion ?? '') ||
+          (process.platform === 'darwin' ? value.OperatingSystem !== 'Docker Desktop' : process.platform !== 'linux') ||
+          typeof value.ID !== 'string' || !value.ID) {
+        throw new RunError('ENGINE_UNSUPPORTED', 'Use Docker Engine 28+ on Linux or Docker Desktop with Engine 28+ on macOS.');
+      }
+      identity = 'docker:' + value.ID;
+      return identity;
+    },
+    async image(reference) {
+      const { value } = await apiRequest('GET', `/images/${encodeURIComponent(reference)}/json`, undefined, [200, 404]);
+      if (!value) throw new RunError('IMAGE_NOT_LOCAL', 'The exact approved image reference must already be available locally.');
+      if (!/^sha256:[a-f0-9]{64}$/.test(value.Id) || value.Os !== 'linux') throw unexpected();
+      return { id: value.Id, volumes: Object.keys(value.Config?.Volumes ?? {}) };
+    },
+    async create(kind, { name, labels, options }) {
+      if (!volumeId.test(name)) throw unexpected();
+      if (kind === 'network') {
+        const { value } = await apiRequest('POST', '/networks/create', {
+          Name: name, Driver: 'bridge', EnableIPv6: false, Labels: labels,
+          Options: {
+            'com.docker.network.bridge.host_binding_ipv4': '127.0.0.1',
+            'com.docker.network.bridge.gateway_mode_ipv4': 'nat',
+          },
+        }, [201]);
+        if (!fullId.test(value?.Id)) throw unexpected();
+        return { id: value.Id };
+      }
+      if (kind === 'volume') {
+        const { value } = await apiRequest('POST', '/volumes/create', { Name: name, Driver: 'local', Labels: labels }, [201]);
+        // A local volume's opaque key is returned as Name. Docker may return an existing volume
+        // on collision, so retain its creation identity and independently verify all marks.
+        if (value?.Name !== name || value.Driver !== 'local' || !value.CreatedAt) throw unexpected();
+        return { id: value.Name, stamp: value.CreatedAt };
+      }
+      if (kind !== 'container') throw unexpected();
+      const { image, command, entrypoint, environment, network, mounts, ports, aliases } = options;
+      const bindings = Object.fromEntries(ports.map(({ target, protocol }) => [
+        `${target}/${protocol}`, [{ HostIp: '127.0.0.1', HostPort: '' }],
+      ]));
+      const { value } = await apiRequest('POST', `/containers/create?name=${encodeURIComponent(name)}`, {
+        Image: image, Labels: labels, Cmd: command, Entrypoint: entrypoint, Env: environment,
+        Healthcheck: { Test: ['NONE'] },
+        ExposedPorts: Object.fromEntries(Object.keys(bindings).map((key) => [key, {}])),
+        HostConfig: {
+          NetworkMode: network, PortBindings: bindings,
+          Mounts: mounts.map(({ id, target, readOnly, noCopy }) => ({
+            Type: 'volume', Source: id, Target: target, ReadOnly: readOnly ?? false,
+            VolumeOptions: { NoCopy: noCopy ?? false },
+          })),
+        },
+        NetworkingConfig: { EndpointsConfig: { [network]: { NetworkID: network, Aliases: aliases } } },
+      }, [201]);
+      if (!fullId.test(value?.Id)) throw unexpected();
+      return { id: value.Id };
+    },
+    inspect,
+    async start(id, expected) {
+      if (!(await confirm('container', id, expected))) throw new RunError('OWNERSHIP_MISMATCH', 'The recorded container disappeared.');
+      await apiRequest('POST', objectPath('container', id) + '/start', undefined, [204, 304]);
+      const actual = await confirm('container', id, expected);
+      if (!actual || !Array.isArray(actual.ports)) throw unexpected();
+      return actual.ports.filter(({ PublicPort }) => PublicPort !== undefined).map((port) => ({
+        target: port.PrivatePort, protocol: port.Type, host: port.IP, port: port.PublicPort,
+      }));
+    },
+    async remove(kind, id, expected) {
+      const path = objectPath(kind, id);
+      const actual = await confirm(kind, id, expected);
+      if (!actual) return;
+      if (kind === 'container' && actual.running) {
+        await apiRequest('POST', path + '/stop?t=3', undefined, [204, 304, 404]);
+        if (!(await confirm(kind, id, expected))) return;
+      }
+      await apiRequest('DELETE', path, undefined, [204, 404]);
+    },
+  };
+}
