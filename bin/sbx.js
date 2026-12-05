@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { commandName } from '../src/branding.js';
 import { DiscoveryError } from '../src/errors.js';
 import { inventoryVersion, readInventory } from '../src/inventory.js';
+import { RunError } from '../src/run/errors.js';
 
 const usage = `Usage:
   ${commandName} inventory [--tree <directory>] [--compose <file>]
@@ -14,6 +15,10 @@ const usage = `Usage:
       [--linked-root <directory>]... [--exec-dir <directory>]...
   ${commandName} trust check --grant-store <directory> [--tree <directory>] [--config <file>] [--profile <name>]
   ${commandName} trust revoke --grant-store <directory> [--tree <directory>]
+  ${commandName} up --grant-store <directory> --run-store <directory> [--tree <directory>] [--config <file>]
+      [--profile <name>] [--docker-socket <path>]
+  ${commandName} ls --run-store <directory> [--tree <directory> | --all]
+  ${commandName} logs <run-id> --run-store <directory> [--tree <directory>]
   ${commandName} down <run-id> --run-store <directory> [--tree <directory>] [--docker-socket <path>]
   ${commandName} gc --run-store <directory> [--tree <directory>] [--docker-socket <path>] [--apply]`;
 const options = {
@@ -22,6 +27,7 @@ const options = {
   'grant-store': { type: 'string' }, 'linked-root': { type: 'string', multiple: true },
   'exec-dir': { type: 'string', multiple: true },
   'run-store': { type: 'string' }, 'docker-socket': { type: 'string' }, apply: { type: 'boolean' },
+  all: { type: 'boolean' },
   json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
 };
 
@@ -35,19 +41,20 @@ try {
     const action = positionals[1];
     const isTrust = command === 'trust';
     const isCleanup = command === 'down' || command === 'gc';
+    const isRun = isCleanup || ['up', 'ls', 'logs'].includes(command);
     const review = ['review', 'enroll'].includes(action);
     const trustFlags = values['linked-root'] || values['exec-dir'];
     const invalidTrust = isTrust
       ? !['review', 'enroll', 'check', 'revoke'].includes(action) || !values['grant-store'] ||
         (!review && trustFlags) || (action === 'revoke' && (values.compose || values.config || values.profile))
-      : values['grant-store'] || trustFlags;
-    const cleanupFlags = values['run-store'] || values['docker-socket'] || values.apply;
-    const invalidCleanup = isCleanup
-      ? !values['run-store'] || values.compose || values.config || values.profile || (command === 'down' && values.apply)
-      : cleanupFlags;
-    if (positionals.length !== (isTrust || command === 'down' ? 2 : 1) ||
-        !['inventory', 'init', 'validate', 'plan', 'trust', 'down', 'gc'].includes(command) ||
-        invalidCleanup ||
+      : trustFlags || (command === 'up' ? !values['grant-store'] : values['grant-store']);
+    const invalidRun = isRun
+      ? !values['run-store'] || (command !== 'up' && (values.compose || values.config || values.profile)) ||
+        (values['docker-socket'] && !isCleanup && command !== 'up')
+      : values['run-store'] || values['docker-socket'];
+    if (positionals.length !== (isTrust || ['down', 'logs'].includes(command) ? 2 : 1) ||
+        !['inventory', 'init', 'validate', 'plan', 'trust', 'up', 'ls', 'logs', 'down', 'gc'].includes(command) ||
+        invalidRun || (values.apply && command !== 'gc') || (values.all && (command !== 'ls' || values.tree)) ||
         invalidTrust || Object.values(values).flat().includes('') || (command !== 'plan' && values.explain) ||
         (command !== 'init' && values.write) || (command === 'inventory' && (values.config || values.profile))) {
       throw new DiscoveryError('INVALID_ARGUMENT', usage);
@@ -58,10 +65,11 @@ try {
     } else if (isTrust) {
       const { trustCommand } = await import('../src/trust/cli.js');
       result = await trustCommand(action, values, fileURLToPath(import.meta.url));
-    } else if (isCleanup) {
-      const { runCleanupCommand } = await import('../src/run/cli.js');
-      result = await runCleanupCommand(command, values, action);
-      if (result.issues?.length || result.results?.some(({ issues }) => issues.length)) process.exitCode = 1;
+    } else if (isRun) {
+      const { runCommand } = await import('../src/run/cli.js');
+      result = await runCommand(command, values, action, fileURLToPath(import.meta.url),
+        (ready) => console.log(JSON.stringify(ready, null, 2)));
+      if (result?.issues?.length || result?.results?.some(({ issues }) => issues.length)) process.exitCode = 1;
     } else {
       const { compilePlan, initOverlay } = await import('../src/plan/compiler.js');
       if (command === 'init') {
@@ -71,22 +79,23 @@ try {
         result = planReport(await compilePlan(values), command === 'validate' || values.explain);
       }
     }
-    console.log(JSON.stringify(result, null, 2));
+    if (result !== undefined) console.log(JSON.stringify(result, null, 2));
   }
 } catch (error) {
   const argumentError = error.code?.startsWith('ERR_PARSE_ARGS_');
   const invalidInput = error instanceof DiscoveryError || argumentError;
-  const problem = invalidInput
+  const problem = invalidInput || error instanceof RunError
     ? {
       code: argumentError ? 'INVALID_ARGUMENT' : error.code,
       message: argumentError ? usage : error.message, location: error.location, issues: error.issues,
+      runId: error.runId, step: error.step, log: error.log, exitCode: error.exitCode,
     }
     : command === 'inventory'
       ? { code: 'DISCOVERY_FAILED', message: 'Could not complete inventory discovery.' }
       : command === 'trust'
         ? { code: 'TRUST_FAILED', message: 'Could not complete the trust operation.' }
-        : command === 'down' || command === 'gc'
-          ? { code: error.code ?? 'RUN_FAILED', message: 'Could not complete run reconciliation.' }
+        : ['down', 'gc', 'up', 'ls', 'logs'].includes(command)
+          ? { code: 'RUN_FAILED', message: 'Could not complete the run operation.' }
         : { code: 'PLAN_FAILED', message: 'Could not complete plan compilation.' };
   console.error(JSON.stringify({ version: inventoryVersion, error: problem }));
   process.exitCode = invalidInput ? 2 : 1;

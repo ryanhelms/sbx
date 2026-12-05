@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { DiscoveryError } from '../errors.js';
 import { withApprovedPlan } from '../trust/index.js';
 import { RunError } from './errors.js';
 import { isProcessIdentity, kinds, marks, objectName, openRunStore, runVersion, scopedTree } from './store.js';
 import { launchContainers } from './containers.js';
+import { openRunLog } from './logs.js';
 
 const conflicts = {
   CREATION_UNCERTAIN: 'No create reply was recorded. The object may exist.',
@@ -14,6 +17,7 @@ const conflicts = {
   PROCESS_IDENTITY_CHANGED: 'The PID now has a different start identity.',
   PROCESS_UNAVAILABLE: 'The process identity or stop result could not be verified.',
   REMOVE_FAILED: 'The owned object could not be removed.',
+  BUILD_RESTORE_PENDING: 'An interrupted build may have partial outputs. The private build backups were retained.',
 };
 
 function issue(code, resource = {}) {
@@ -43,8 +47,9 @@ function journalController(store, record, engine) {
   let closed = false;
   function serialize(effect) {
     if (closed) throw new RunError('RUN_CLOSED', 'This supervisor mutation scope is closed.');
-    pending = pending.then(effect);
-    return pending;
+    const result = pending.then(effect);
+    pending = result.catch(() => {});
+    return result;
   }
 
   async function pinEngine() {
@@ -74,6 +79,32 @@ function journalController(store, record, engine) {
     },
     run: {
       id: record.id,
+      generation: record.generation,
+      expiresAt: record.expiresAt,
+      logPath: store.logPath(record.id),
+      workPath: store.workPath(record.id),
+      stopRequested: () => store.stopRequested(record.id),
+      update(status, summary) {
+        return serialize(async () => {
+          record.status = status;
+          record.summary = summary;
+          await store.save(record);
+        });
+      },
+      inspectResource(kind, id, read) {
+        return serialize(async () => {
+          await pinEngine();
+          const resource = record.resources.find((item) => item.id === id && item.kind === kind && item.state === 'recorded');
+          if (!resource) throw new RunError('OWNERSHIP_MISMATCH', conflicts.OWNERSHIP_MISMATCH);
+          const live = await engine.inspect(kind, id);
+          if (live === null) return null;
+          const expected = expectedFor(record, resource);
+          if (!matches(expected, live)) throw new RunError('OWNERSHIP_MISMATCH', conflicts.OWNERSHIP_MISMATCH);
+          return read ? read(expected, live) : live;
+        });
+      },
+      resources: () => record.resources.filter(({ state }) => state === 'recorded')
+        .map(({ kind, id }) => ({ kind, id })),
       pinEngine: () => serialize(pinEngine),
       create(kind, logical, options) {
         return serialize(async () => {
@@ -121,12 +152,26 @@ function journalController(store, record, engine) {
       },
       recordProcess(identity) {
         return serialize(async () => {
-          if (!isProcessIdentity(identity) || record.processes.some(({ pid }) => pid === identity.pid)) {
+          if (!isProcessIdentity(identity) || record.processes.some(({ pid, state }) =>
+            pid === identity.pid && state === 'recorded')) {
             throw new TypeError('Record one verified start identity per PID.');
           }
           const { pid, start } = identity;
+          if (record.processes.length >= 512) {
+            const retired = record.processes.findIndex(({ state }) => state === 'removed');
+            if (retired !== -1) record.processes.splice(retired, 1);
+          }
           record.processes.push({ pid, start, state: 'recorded' });
           await store.save(record);
+        });
+      },
+      retireProcess({ pid, start }) {
+        return serialize(async () => {
+          const child = record.processes.find((item) => item.pid === pid && item.start === start);
+          if (child) {
+            child.state = 'removed';
+            await store.save(record);
+          }
         });
       },
     },
@@ -134,9 +179,10 @@ function journalController(store, record, engine) {
 }
 
 export async function superviseRun(options, authority, {
-  store: path, engine, processes, clock = Date.now,
+  store: path, engine, processes, clock = Date.now, managed = false, preflight,
 }, effect) {
   return withApprovedPlan(options, authority, async ({ plan, executables }) => {
+    const prepared = await preflight?.(plan, executables);
     const { root: tree, git } = plan.inventory.tree;
     const grantStore = await realpath(authority.grantStore);
     const store = await openRunStore(path, {
@@ -149,12 +195,19 @@ export async function superviseRun(options, authority, {
       revision: git?.revision ?? null, createdAt, expiresAt: ttlSeconds === undefined ? null : createdAt + ttlSeconds * 1000,
       expireWhenTreeVanishes, status: 'starting', engine: null, resources: [], processes: [],
     };
+    if (managed) record.managed = true;
     return store.lock(record.id, async () => {
       await store.save(record);
       const controller = journalController(store, record, engine);
+      let log;
       try {
-        const result = await effect({ plan, executables, run: controller.run });
+        if (managed) {
+          log = openRunLog(controller.run.logPath);
+          await mkdir(controller.run.workPath, { mode: 0o700 });
+        }
+        const result = await effect({ plan, executables, run: controller.run, prepared, log });
         await controller.close();
+        if (managed) return await reconcile(store, record, { engine, processes });
         record.status = 'unknown';
         await store.save(record);
         return { record, result };
@@ -169,7 +222,10 @@ export async function superviseRun(options, authority, {
           failure.issues = [issue('REMOVE_FAILED')];
         }
         failure.runId = record.id;
+        if (managed) failure.log = controller.run.logPath;
         throw failure;
+      } finally {
+        log?.close();
       }
     }, true);
   });
@@ -181,10 +237,10 @@ export function startDockerRun(options, authority, runtime) {
 
 // The adapter must return a handle bound to the inspected lifetime, and stop must
 // use that handle or revalidate it atomically. This layer never sends a PID signal.
-async function stopProcess(item, processes) {
+async function stopProcess(item, processes, directory) {
   if (!processes) return 'PROCESS_UNAVAILABLE';
   try {
-    const actual = await processes.inspect(item.pid);
+    const actual = await processes.inspect(item.pid, item, directory);
     if (actual === null) return null;
     if (!isProcessIdentity(actual) || actual.handle == null) return 'PROCESS_UNAVAILABLE';
     if (item.pid !== actual.pid || item.start !== actual.start) return 'PROCESS_IDENTITY_CHANGED';
@@ -203,7 +259,7 @@ async function reconcile(store, record, { engine, processes }, complete = 'stopp
 
   for (const item of record.processes.toReversed()) {
     if (item.state === 'removed') continue;
-    const failure = await stopProcess(item, processes);
+    const failure = await stopProcess(item, processes, record.managed ? store.workPath(record.id) : undefined);
     if (failure) {
       issues.push(issue(failure, { pid: item.pid }));
       continue;
@@ -240,6 +296,16 @@ async function reconcile(store, record, { engine, processes }, complete = 'stopp
     resource.state = 'removed';
     await store.save(record);
   }
+  if (record.managed && !issues.length) {
+    const work = store.workPath(record.id);
+    const backup = join(work, 'tmp', 'build-backup');
+    const pending = await lstat(join(backup, 'pending.json')).then(() => true, (error) => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+    if (pending) issues.push(issue('BUILD_RESTORE_PENDING', { backup }));
+    else await rm(work, { recursive: true, force: true });
+  }
   record.status = issues.length ? 'stopping' : complete;
   await store.save(record);
   return { record, issues };
@@ -250,23 +316,39 @@ export async function downRun({ store: path, tree: input, id, engine, processes 
   const store = await openRunStore(path, { roots: [tree] });
   const record = await store.read(id);
   if (record.tree !== tree) throw new DiscoveryError('RUN_TREE_MISMATCH', 'The run belongs to a different tree.');
-  return store.lock(id, async () => reconcile(store, await store.read(id), { engine, processes }));
+  const drain = () => store.lock(id, async () => reconcile(store, await store.read(id), { engine, processes }));
+  try {
+    return await drain();
+  } catch (error) {
+    if (error.code !== 'RUN_BUSY' || !record.managed) throw error;
+  }
+  await store.requestStop(id);
+  const deadline = Date.now() + 20_000;
+  while (true) {
+    try {
+      return await drain();
+    } catch (error) {
+      if (error.code !== 'RUN_BUSY' || Date.now() >= deadline) throw error;
+    }
+    await delay(100);
+  }
 }
 
-async function isDead(record, { engine, processes }) {
+async function isDead(record, { engine, processes, workPath }) {
   const children = record.processes.filter(({ state }) => state === 'recorded');
   const containers = record.resources.filter(({ kind, state }) => kind === 'container' && state !== 'removed');
   if (children.length + containers.length === 0) return false;
   try {
     for (const child of children) {
-      const live = await processes?.inspect(child.pid);
+      const live = await processes?.inspect(child.pid, child, record.managed ? workPath?.(record.id) : undefined);
       if (live !== null && (!isProcessIdentity(live) || live.pid !== child.pid || child.start === live.start)) return false;
     }
     if (containers.length && await checkEngine(record, engine)) return false;
     for (const resource of containers) {
       if (!resource.id) return false;
       const live = await engine.inspect('container', resource.id);
-      if (live !== null && (!live || !matches(expectedFor(record, resource), live) || live.running !== false)) return false;
+      if (live !== null && (!live || !matches(expectedFor(record, resource), live) ||
+          (live.active ?? live.running) !== false)) return false;
     }
     return true;
   } catch {
@@ -278,6 +360,14 @@ async function eligible(record, clock, runtime) {
   if (record.status === 'stopped') return null;
   if (record.status === 'stopping') return 'pending';
   if (record.status === 'failed') return 'failed';
+  const expiry = await expiryReason(record, clock);
+  if (expiry) return expiry;
+  if (record.status === 'starting') return 'interrupted';
+  if (await isDead(record, runtime)) return 'dead';
+  return null;
+}
+
+async function expiryReason(record, clock) {
   if (record.expiresAt !== null && record.expiresAt <= clock()) return 'expired';
   if (record.expireWhenTreeVanishes) {
     try {
@@ -287,8 +377,6 @@ async function eligible(record, clock, runtime) {
       throw error;
     }
   }
-  if (record.status === 'starting') return 'interrupted';
-  if (await isDead(record, runtime)) return 'dead';
   return null;
 }
 
@@ -296,7 +384,7 @@ export async function collectRuns({ store: path, tree: input, apply = false, clo
   const tree = await scopedTree(input);
   const store = await openRunStore(path, { roots: [tree] });
   const report = { version: runVersion, apply, candidates: [], results: [] };
-  const runtime = { engine, processes };
+  const runtime = { engine, processes, workPath: store.workPath };
   for (const id of await store.ids()) {
     try {
       if ((await store.read(id)).tree !== tree) continue;
@@ -308,9 +396,20 @@ export async function collectRuns({ store: path, tree: input, apply = false, clo
         if (apply) report.results.push(await reconcile(store, record, runtime));
       });
     } catch (error) {
-      if (error.code !== 'RUN_BUSY') {
-        report.results.push({ id, issues: [{ code: error.code ?? 'RUN_FAILED', message: 'Could not read or reconcile this run.' }] });
+      if (error.code === 'RUN_BUSY') {
+        const active = await store.read(id);
+        const reason = active.managed && await expiryReason(active, clock);
+        if (!reason) continue;
+        report.candidates.push({ id, reason });
+        if (!apply) continue;
+        try {
+          report.results.push(await downRun({ store: path, tree, id, engine, processes }));
+          continue;
+        } catch (downError) {
+          error = downError;
+        }
       }
+      report.results.push({ id, issues: [{ code: error.code ?? 'RUN_FAILED', message: 'Could not read or reconcile this run.' }] });
     }
   }
   return report;

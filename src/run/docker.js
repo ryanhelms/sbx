@@ -20,6 +20,18 @@ function objectPath(kind, id) {
 const unavailable = () => new RunError('ENGINE_UNAVAILABLE', 'Could not communicate with the accepted local Docker socket.');
 const unexpected = () => new RunError('ENGINE_RESPONSE', 'Docker returned an unexpected response.');
 
+function demultiplex(data) {
+  if (!data?.length) return '';
+  if (data.length < 8 || ![1, 2].includes(data[0]) || data.readUIntBE(1, 3) !== 0) return data.toString('utf8');
+  const chunks = [];
+  for (let offset = 0; offset + 8 <= data.length;) {
+    const end = offset + 8 + data.readUInt32BE(offset + 4);
+    chunks.push(data.subarray(offset + 8, end));
+    offset = end;
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export function dockerBackend(socketPath = '/var/run/docker.sock') {
   if (!isAbsolute(socketPath) || socketPath.includes('\0')) {
     throw new DiscoveryError('ENGINE_SOCKET', 'Use an absolute path to an explicitly accepted local Docker Unix socket.');
@@ -34,7 +46,7 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
     return createConnection({ path: socketPath });
   };
 
-  async function apiRequest(method, path, data, statuses, timeout = 10_000) {
+  async function apiRequest(method, path, data, statuses, timeout = 10_000, binary = false) {
     const body = data === undefined ? undefined : JSON.stringify(data);
     return new Promise((resolve, reject) => {
       const req = request({
@@ -59,7 +71,8 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
             return;
           }
           try {
-            const value = size && response.statusCode < 400 ? JSON.parse(Buffer.concat(chunks)) : null;
+            const bytes = size && response.statusCode < 400 ? Buffer.concat(chunks) : null;
+            const value = bytes && (binary ? bytes : JSON.parse(bytes));
             resolve({ status: response.statusCode, value });
           } catch {
             reject(unexpected());
@@ -80,7 +93,8 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
       if (!Array.isArray(value)) throw unexpected();
       const item = value.find(({ Id }) => Id === id);
       if (item) return {
-        id: item.Id, labels: item.Labels, running: ['running', 'paused', 'restarting'].includes(item.State),
+        id: item.Id, labels: item.Labels, running: item.State === 'running',
+        active: ['running', 'paused', 'restarting'].includes(item.State),
         ports: item.Ports,
       };
       return null;
@@ -142,13 +156,13 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
         return { id: value.Name, stamp: value.CreatedAt };
       }
       if (kind !== 'container') throw unexpected();
-      const { image, command, entrypoint, environment, network, mounts, ports, aliases } = options;
+      const { image, command, entrypoint, environment, network, mounts, ports, aliases, healthcheck } = options;
       const bindings = Object.fromEntries(ports.map(({ target, protocol }) => [
         `${target}/${protocol}`, [{ HostIp: '127.0.0.1', HostPort: '' }],
       ]));
       const { value } = await apiRequest('POST', `/containers/create?name=${encodeURIComponent(name)}`, {
         Image: image, Labels: labels, Cmd: command, Entrypoint: entrypoint, Env: environment,
-        Healthcheck: { Test: ['NONE'] },
+        Healthcheck: healthcheck ?? { Test: ['NONE'] },
         ExposedPorts: Object.fromEntries(Object.keys(bindings).map((key) => [key, {}])),
         HostConfig: {
           NetworkMode: network, PortBindings: bindings,
@@ -163,6 +177,23 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
       return { id: value.Id };
     },
     inspect,
+    async logs(id, expected) {
+      if (!(await confirm('container', id, expected))) return '';
+      const { value } = await apiRequest('GET', objectPath('container', id) +
+        '/logs?stdout=1&stderr=1&timestamps=1&tail=60', undefined, [200, 404], 1_000, true);
+      return demultiplex(value);
+    },
+    async state(id, expected) {
+      if (!(await confirm('container', id, expected))) return null;
+      const { value } = await apiRequest('GET', objectPath('container', id) + '/json', undefined, [200, 404]);
+      if (!value) return null;
+      if (value.Id !== id || !value.State ||
+          !Object.entries(expected.labels).every(([key, label]) => value.Config?.Labels?.[key] === label)) {
+        throw new RunError('OWNERSHIP_MISMATCH', 'Docker ownership changed before reading workload state.');
+      }
+      const { Running: running, ExitCode: exitCode, Health: health } = value.State;
+      return { running, exitCode, health: health?.Status };
+    },
     async start(id, expected) {
       if (!(await confirm('container', id, expected))) throw new RunError('OWNERSHIP_MISMATCH', 'The recorded container disappeared.');
       await apiRequest('POST', objectPath('container', id) + '/start', undefined, [204, 304]);
@@ -176,7 +207,7 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
       const path = objectPath(kind, id);
       const actual = await confirm(kind, id, expected);
       if (!actual) return;
-      if (kind === 'container' && actual.running) {
+      if (kind === 'container' && actual.active) {
         await apiRequest('POST', path + '/stop?t=3', undefined, [204, 304, 404]);
         if (!(await confirm(kind, id, expected))) return;
       }
