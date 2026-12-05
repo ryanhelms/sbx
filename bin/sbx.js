@@ -18,6 +18,7 @@ const usage = `Usage:
   ${commandName} up --grant-store <directory> --run-store <directory> [--tree <directory>] [--config <file>]
       [--profile <name>] [--docker-socket <path>]
   ${commandName} ls --run-store <directory> [--tree <directory> | --all]
+  ${commandName} check <run-id> --run-store <directory> [--tree <directory>]
   ${commandName} logs <run-id> --run-store <directory> [--tree <directory>]
   ${commandName} down <run-id> --run-store <directory> [--tree <directory>] [--docker-socket <path>]
   ${commandName} gc --run-store <directory> [--tree <directory>] [--docker-socket <path>] [--apply]`;
@@ -41,7 +42,7 @@ try {
     const action = positionals[1];
     const isTrust = command === 'trust';
     const isCleanup = command === 'down' || command === 'gc';
-    const isRun = isCleanup || ['up', 'ls', 'logs'].includes(command);
+    const isRun = isCleanup || ['up', 'ls', 'logs', 'check'].includes(command);
     const review = ['review', 'enroll'].includes(action);
     const trustFlags = values['linked-root'] || values['exec-dir'];
     const invalidTrust = isTrust
@@ -52,8 +53,8 @@ try {
       ? !values['run-store'] || (command !== 'up' && (values.compose || values.config || values.profile)) ||
         (values['docker-socket'] && !isCleanup && command !== 'up')
       : values['run-store'] || values['docker-socket'];
-    if (positionals.length !== (isTrust || ['down', 'logs'].includes(command) ? 2 : 1) ||
-        !['inventory', 'init', 'validate', 'plan', 'trust', 'up', 'ls', 'logs', 'down', 'gc'].includes(command) ||
+    if (positionals.length !== (isTrust || ['down', 'logs', 'check'].includes(command) ? 2 : 1) ||
+        !['inventory', 'init', 'validate', 'plan', 'trust', 'up', 'ls', 'logs', 'check', 'down', 'gc'].includes(command) ||
         invalidRun || (values.apply && command !== 'gc') || (values.all && (command !== 'ls' || values.tree)) ||
         invalidTrust || Object.values(values).flat().includes('') || (command !== 'plan' && values.explain) ||
         (command !== 'init' && values.write) || (command === 'inventory' && (values.config || values.profile))) {
@@ -69,7 +70,8 @@ try {
       const { runCommand } = await import('../src/run/cli.js');
       result = await runCommand(command, values, action, fileURLToPath(import.meta.url),
         (ready) => console.log(JSON.stringify(ready, null, 2)));
-      if (result?.issues?.length || result?.results?.some(({ issues }) => issues.length)) process.exitCode = 1;
+      if (result?.issues?.length || result?.results?.some(({ issues }) => issues.length) ||
+          result?.checks?.some(({ status }) => status === 'failed')) process.exitCode = 1;
     } else {
       const { compilePlan, initOverlay } = await import('../src/plan/compiler.js');
       if (command === 'init') {
@@ -94,7 +96,7 @@ try {
       ? { code: 'DISCOVERY_FAILED', message: 'Could not complete inventory discovery.' }
       : command === 'trust'
         ? { code: 'TRUST_FAILED', message: 'Could not complete the trust operation.' }
-        : ['down', 'gc', 'up', 'ls', 'logs'].includes(command)
+        : ['down', 'gc', 'up', 'ls', 'logs', 'check'].includes(command)
           ? { code: 'RUN_FAILED', message: 'Could not complete the run operation.' }
         : { code: 'PLAN_FAILED', message: 'Could not complete plan compilation.' };
   console.error(JSON.stringify({ version: inventoryVersion, error: problem }));

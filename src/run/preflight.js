@@ -1,18 +1,21 @@
 import { join, resolve } from 'node:path';
 import { isWithin } from '../files.js';
 import { validateContainer } from './containers.js';
+import { fixtureFields } from './exports.js';
 import { validateProbe } from './probes.js';
 import { references, unsupported } from './values.js';
 
 export const edgesOf = (workload) => [...workload.dependencies, ...workload.references];
 export const targetOf = (edge) => edge.effectiveTarget ?? edge.target;
 const managedEnv = new Set(['HOME', 'TMPDIR', 'TMP', 'TEMP', 'SBX_RUN_ID', 'SBX_HOST', 'SBX_PORT',
-  'SBX_WORKLOAD_TOKEN', 'SBX_BUILD_STAGE']);
+  'SBX_WORKLOAD_TOKEN', 'SBX_BUILD_STAGE', 'SBX_FIXTURE_EXPORTS', 'SBX_TLS_DIR', 'SBX_TLS_OUTPUT']);
 
 // Publishing and restoring replace each output as a whole, so an output must not hold anything the run reads.
 function protectSources(plan, root, workloads, builds) {
   const sources = [
     plan.overlay, plan.inventory.source.path,
+    ...plan.instance.listeners.flatMap(({ tls }) => tls === 'off' || tls.provider ? [] : Object.values(tls)),
+    ...Object.values(plan.inputs).filter(({ type }) => type === 'file').flatMap(({ default: path, values }) => [path, ...values]),
     ...workloads.flatMap(({ watch, environmentFiles }) => [...watch ?? [], ...(environmentFiles ?? []).map(({ path }) => path)]),
     ...builds.flatMap(({ id, inputs }) => [...inputs, workloads.find((workload) => workload.id === id).cwd]),
   ].filter(Boolean).map((path) => resolve(root, path));
@@ -41,9 +44,51 @@ export function prepareRuntime(plan, executables, engine) {
     if (workload.role === 'job' && workload.run === 'container') completed.add(workload.id);
   }
 
-  if (plan.instance.listeners.length) unsupported('Listeners require the gateway supervisor.', plan.instance.listeners[0].location);
-  if (scheduled.some(({ run }) => run === 'native') && !['darwin', 'linux'].includes(process.platform)) {
+  function validateReferences(data, location, run, inputOnly = false) {
+    for (const part of data.flatMap(references)) {
+      if (inputOnly && part.phase !== 'input') unsupported('A certificate provider may only reference plan inputs.', location);
+      if (part.phase === 'input' && plan.inputs[part.field].default === undefined) {
+        unsupported('Provide a default for each input the run uses.', location);
+      }
+      if (run === 'container' && part.phase === 'input' && plan.inputs[part.field].type === 'file') {
+        unsupported('A host file input cannot be passed into a container without an approved mount.', location);
+      }
+      if (['hostEndpoint', 'containerEndpoint', 'output'].includes(part.phase) &&
+          (skipped(part.target) || completed.has(part.target) || workloads.get(part.target)?.role === 'job')) {
+        unsupported('A one-shot or skipped workload cannot supply a live runtime value.', location);
+      }
+    }
+  }
+  const usesHostProcesses = scheduled.some(({ run }) => run === 'native') ||
+    plan.instance.listeners.some(({ tls }) => tls.provider) || plan.checks.some(({ argv }) => argv);
+  if (usesHostProcesses && !['darwin', 'linux'].includes(process.platform)) {
     unsupported('Native process groups require macOS or Linux.');
+  }
+  for (const { id, bind, port, tls, location } of plan.instance.listeners) {
+    if (bind !== '127.0.0.1' || port !== 'auto') {
+      unsupported('Listeners require automatically assigned ports on 127.0.0.1.', location);
+    }
+    if (!tls.provider) continue;
+    if (!paths.has('certificateProvider:' + id)) unsupported('Resolve the certificate provider through the grant.', location);
+    validateReferences(tls.provider.argv, location, 'native', true);
+  }
+  const routeTargets = new Map(plan.workloads.map(({ id, replacement }) => [id, replacement ?? id]));
+  for (const { target, location } of plan.routes) {
+    if (!target) continue;
+    const workload = workloads.get(routeTargets.get(target));
+    if (!workload || workload.role === 'job' || skipped(workload.id) || completed.has(workload.id) ||
+        workload.run === 'native' && workload.probe?.kind !== 'http' ||
+        workload.run === 'container' && workload.ports.filter(({ protocol }) => protocol === 'tcp').length !== 1) {
+      unsupported('A gateway route needs one live TCP publication or a native HTTP readiness probe.', location);
+    }
+  }
+  if (plan.checks.length > 32) unsupported('Declare at most 32 checks per run.', plan.checks[32].location);
+  for (const { id, argv, environment, url, location } of plan.checks) {
+    if (argv && !paths.has('check:' + id)) unsupported('Resolve the check executable through the grant.', location);
+    if (Object.keys(environment).some((key) => managedEnv.has(key))) {
+      unsupported('A check cannot replace runtime-managed environment variables.', location);
+    }
+    validateReferences([url, ...argv ?? [], ...Object.values(environment)], location, 'check');
   }
   const outputs = [];
   const builds = [];
@@ -52,6 +97,7 @@ export function prepareRuntime(plan, executables, engine) {
     const job = jobs.get(id);
     if (job?.status === 'conditional') unsupported('Set a default for the conditional job input.', location);
     if (workload.role === 'job' && endpoint) unsupported('A one-shot native job cannot publish an endpoint.', location);
+    if (workload.role === 'job' && fixtureFields(workload).length) unsupported('Fixture exports require a long-running workload.', location);
     if (workload.run === 'container') {
       if (!engine) unsupported('Provide an explicitly accepted Docker socket for container workloads.', location);
       validateContainer(workload);
@@ -75,18 +121,7 @@ export function prepareRuntime(plan, executables, engine) {
       ...workload.environment.map(({ value }) => value),
       ...Object.values(workload.outputValues).map(({ value }) => value),
     ];
-    for (const part of data.flatMap(references)) {
-      if (['listener', 'fixture'].includes(part.phase)) unsupported('This value requires the gateway and fixture supervisor.', location);
-      if (part.phase === 'input' && plan.inputs[part.field].default === undefined) {
-        unsupported('Provide a default for each input the run uses.', location);
-      }
-      if (workload.run === 'container' && part.phase === 'input' && plan.inputs[part.field].type === 'file') {
-        unsupported('A host file input cannot be passed into a container without an approved mount.', location);
-      }
-      if (part.target && (skipped(part.target) || completed.has(part.target))) {
-        unsupported('A one-shot or skipped workload cannot supply a live runtime value.', location);
-      }
-    }
+    validateReferences(data, location, workload.run);
     for (const edge of edgesOf(workload)) {
       const target = workloads.get(targetOf(edge));
       if (edge.condition === 'healthy' && target && !skipped(target.id) &&
@@ -136,7 +171,7 @@ export function prepareRuntime(plan, executables, engine) {
     }
   }
   return {
-    root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure,
+    root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure, routeTargets,
     builds: order.flatMap(({ id }) => builds.filter((build) => build.id === id)),
   };
 }

@@ -147,7 +147,7 @@ one run. The journal survives process exit and retains a record of successful
 cleanup. Once a run has been allocated, use its opaque ID for teardown.
 
 Run `up` in the foreground. It prints a versioned JSON result after startup,
-with the run ID, revision, status, workload endpoints and log path, then keeps
+with the run ID, revision, status, listener origins, workload endpoints and log path, then keeps
 supervising the run. Use a second terminal to read status and logs or request
 shutdown. Ctrl-C, an elapsed TTL, or an enabled tree-disappearance policy also
 drains the run.
@@ -155,6 +155,7 @@ drains the run.
 ```sh
 sbx up --tree "$checkout" --run-store "$run_store" --grant-store "$grant_dir"
 sbx ls --tree "$checkout" --run-store "$run_store"
+sbx check "$run_id" --tree "$checkout" --run-store "$run_store"
 sbx logs "$run_id" --tree "$checkout" --run-store "$run_store"
 sbx down "$run_id" --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
 sbx gc --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
@@ -203,13 +204,83 @@ checkout within the same temporary directory, marks their evidence degraded
 while they run, and restores declared outputs after a failed build.
 
 **Declare only generated paths as outputs.** Publishing and restoring replace
-each output as a whole, including anything saved into it during a build. An
-output that contains a build input or directory, a watched path, the overlay, a
-Compose file or an env file is refused. Other hand-written files are not
-detected. An abrupt
+each output as a whole, including anything saved into it during a build.
+Preflight refuses an output that contains a build input or directory, watched
+path, overlay, Compose file, environment file, declared file input or listener
+TLS file. An abrupt
 interruption can leave partial in-place outputs. Cleanup reports the private
 backup path when recovery is pending. A changed plan takes effect on a new
 run.
+
+## Loopback gateway and checks
+
+A listener gets an assigned port on `127.0.0.1` and keeps it across workload
+reloads. Declare routes in the overlay. Exact matches win, followed by the
+longest matching segment prefix. A prefix can be stripped without changing the
+query string. Use `reject` for a local status response or `websocket: true` to
+allow an HTTP/1.1 upgrade. A native target must pass an HTTP readiness probe
+and return `X-Sbx-Workload-Token` on forwarded responses, including WebSocket
+handshakes. A container target needs one published TCP port. The gateway
+supplies `X-Sbx-Run-Id` and `X-Sbx-Run-Generation` on verified responses and
+removes the native workload token.
+
+```yaml
+instance:
+  listeners:
+    panel: {}
+routes:
+  dial:
+    listener: panel
+    match: {kind: prefix, path: /dial}
+    stripPrefix: true
+    target: dial
+checks:
+  ready:
+    url: "${listeners.panel.origin}/dial/ready"
+    status: 200
+    bodyIncludes: dial
+```
+
+For HTTPS, set `tls: {cert: cert.pem, key: key.pem, ca: ca.pem}` on the
+listener. The paths must refer to files inside the checkout. Alternatively,
+approve a `tls.provider` argv command with
+`output: {cert: file, key: file, ca: file}`. The command writes the PEM files
+inside `SBX_TLS_DIR` and writes an object with those three relative paths to
+`SBX_TLS_OUTPUT`. The supervisor verifies the certificate and its name against
+the supplied CA before advertising the listener. HTTPS negotiates HTTP/2 or
+HTTP/1.1 and forwards via HTTP/1.1. The CA is passed explicitly to the built-in
+HTTPS client. For another client, supply the CA through that client's verified
+TLS configuration.
+
+Without `hostLabel`, the certificate needs an IP SAN for `127.0.0.1`.
+With `hostLabel: panel`, the origin uses
+`<run-generation>.panel.localhost`, so a DNS SAN for `*.panel.localhost`
+covers newly assigned names and keeps browser cookies separate across runs.
+The host label and port must match the request authority. A WebSocket
+`Origin` header, when present, must match the listener origin. Keep certificate
+files and declared file inputs outside build outputs.
+
+`sbx check` runs the chosen live run's approved checks and reports each result
+separately from readiness. HTTP checks require a managed listener or service
+origin. They verify run or workload identity, default to GET and status 200,
+and accept an optional `bodyIncludes` assertion over a response of up to 1 MiB.
+HTTP status and assertion results are reported without response bodies. Use a
+bounded argv check with `authenticated: true` and declared environment bindings
+for scenarios that need synthetic credentials. Declare `mutating: true` for
+mutating checks. Argv checks run in the checkout with the run's isolated home
+and private temp directory. An argv check can compare the response's run ID
+with `SBX_RUN_ID`. Each check defaults to five seconds with a 30-second
+maximum. A batch permits up to 32 checks and has a 60-second deadline.
+
+For fixture data, declare a native workload's typed output with
+`from: "${fixture.pass}"`. The workload writes a JSON object with a
+`pass` field to `SBX_FIXTURE_EXPORTS` in its private launch directory.
+Publish it atomically before readiness succeeds. An output of type `file`
+must identify an existing file relative to that directory. Consumers can
+reference the output as `${services.issuer.outputs.pass}`, including through
+a logical fake that selects the issuer as its replacement. Mark sensitive
+outputs with `sensitive: true`. The run log omits output from the publisher and
+commands that receive sensitive outputs.
 
 `npm test` skips Docker by default. To run the integration test with
 `busybox:1.37` already loaded locally, use Docker Engine 28+ or Docker Desktop
@@ -219,3 +290,8 @@ Docker Desktop on macOS, the per-user socket can be selected explicitly.
 ```sh
 SBX_TEST_DOCKER=1 SBX_TEST_DOCKER_SOCKET="$HOME/.docker/run/docker.sock" node --test test/docker.test.js
 ```
+
+The opt-in test uses the preloaded image, checks the gateway and the direct
+publication, and prints the IDs it creates and verifies removed. The gateway
+tests use the `openssl` executable to generate a temporary CA and key and pass
+the CA explicitly to test clients.
