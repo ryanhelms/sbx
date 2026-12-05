@@ -75,5 +75,9 @@ selected provider. An omitted provider or `none` disables the role.
 3. Merge once the required checks pass and the change has been reviewed.
 4. GitHub deletes the branch on merge.
 
+The owner allows an agent to merge a pull request into `main` once the agent has
+reviewed it and the required checks pass (2026-12-05). This replaces the "never
+into `main`" line above for this repository.
+
 The `agentflow promote` step above does not apply here. Releasing and publishing
 need the owner's explicit approval.

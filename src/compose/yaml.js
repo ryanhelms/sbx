@@ -1,7 +1,7 @@
 import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
 import { DiscoveryError } from '../errors.js';
 
-export function decodeYaml(text, file) {
+export function decodeYaml(text, file, { redactErrors = false } = {}) {
   const lines = new LineCounter();
   const location = (offset) => {
     const { line, col } = lines.linePos(offset ?? 0);
@@ -15,7 +15,9 @@ export function decodeYaml(text, file) {
     throw new DiscoveryError('YAML_LIMIT', 'YAML nesting exceeds the parser limit.', location(0));
   }
   const issue = document.errors[0] ?? document.warnings[0];
-  if (issue) throw new DiscoveryError('INVALID_YAML', issue.message, location(issue.pos?.[0]));
+  if (issue) {
+    throw new DiscoveryError('INVALID_YAML', redactErrors ? 'Invalid YAML or JSON data.' : issue.message, location(issue.pos?.[0]));
+  }
   if (document.directives.yaml.version !== '1.2') {
     throw new DiscoveryError('INVALID_YAML', 'Only YAML 1.2 is supported.', location(0));
   }
