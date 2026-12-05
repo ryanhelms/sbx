@@ -103,7 +103,7 @@ export function valueCompiler(plans, inputs, listeners) {
         target = provider.id;
         if (output) {
           type = own(provider.outputs, field)?.type;
-          if (caller?.run === 'container' && provider.run === 'native' && ['url', 'port'].includes(type)) invalid(location);
+          if (caller?.run === 'container' && provider.run === 'native' && ['url', 'port', 'file'].includes(type)) invalid(location);
           phase = 'output';
         } else {
           const port = portFor(provider, field);

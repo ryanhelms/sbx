@@ -1,21 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { withApprovedPlan } from '../trust/index.js';
 import { fingerprint, outputTransaction, withBuildLock } from './builds.js';
+import { httpAssertion, openCheckControl } from './checks.js';
 import { containerLauncher } from './containers.js';
 import { RunError } from './errors.js';
+import { fixtureFields, listenerTLS, loadFixture, privateOutput } from './exports.js';
+import { startGateway } from './gateway.js';
 import { edgesOf, prepareRuntime, targetOf } from './preflight.js';
 import { processAdapter } from './processes.js';
 import { automaticPort, dockerHealth, probeEndpoint, problem, untilReady } from './probes.js';
 import { openRunStore, runVersion, scopedTree } from './store.js';
 import { superviseRun } from './supervisor.js';
-import { runtimeValues } from './values.js';
+import { references, runtimeValues } from './values.js';
 
 const evidenceLifetime = 4_000;
 const timeout = (value, fallback) => Math.min(value ?? fallback, 2 ** 31 - 1);
 const toObject = (map) => Object.fromEntries(map);
+const checkTimeout = (value) => Math.min(value ?? 5_000, 30_000);
 
 function publicRun(record, now) {
   const { id, generation, revision, status, tree, createdAt, expiresAt, summary } = record;
@@ -53,12 +57,14 @@ function comparable(plan) {
 }
 
 async function execute({ plan, executables, run, prepared, log }, options, authority, runtime, processes) {
-  const { root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure, builds } = prepared;
+  const { root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure, builds, routeTargets } = prepared;
   const { engine, clock = Date.now, onReady, pollMs = 250 } = runtime;
   const endpoints = new Map();
   const live = new Map();
+  const fixtures = new Map();
+  const listeners = new Map();
   const jobStates = new Map([...jobs].map(([id, { status }]) => [id, { status }]));
-  const values = runtimeValues(plan, workloads, endpoints);
+  const values = runtimeValues(plan, workloads, endpoints, listeners, fixtures);
   const containers = containerLauncher(run, engine, values);
   const cancel = new AbortController();
   const signal = runtime.signal ? AbortSignal.any([cancel.signal, runtime.signal]) : cancel.signal;
@@ -77,12 +83,30 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
   const pendingRestarts = new Set();
   const logCursors = new Map();
   let loggedAt = 0;
+  let stopChecks;
+
+  function carriesSensitive(data, workload) {
+    return references(data).some(({ phase, field, target }) => {
+      if (phase === 'environment') {
+        return carriesSensitive(workload.environment.find(({ key }) => key === field)?.value, workload);
+      }
+      if (phase !== 'output') return false;
+      const provider = workloads.get(target);
+      const output = provider.outputValues[field];
+      return output.sensitive || carriesSensitive(output.value, provider);
+    });
+  }
+  const privateLogs = new Set(order.filter((workload) =>
+    Object.values(workload.outputValues).some(({ sensitive }) => sensitive) ||
+    [...workload.environment.map(({ value }) => value), ...workload.argvData ?? [],
+      ...workload.probe?.argv ?? []].some((data) => carriesSensitive(data, workload))).map(({ id }) => id));
 
   function publish(status, reason = null, step) {
     const observedAt = clock();
     lastSummary = {
       endpoints: [...endpoints.values()].flat().map(({ token, ...endpoint }) => endpoint),
-      listeners: [], log: run.logPath, buildGeneration, jobs: toObject(jobStates),
+      listeners: [...listeners.values()].map(({ id, host, port, origin }) => ({ id, host, port, origin })),
+      log: run.logPath, buildGeneration, jobs: toObject(jobStates),
       workloads: toObject(new Map([...live].map(([id, current]) =>
         [id, { generation: current.generation, ...(current.child ? { pid: current.child.pid } : { id: current.id }) }]))),
       evidence: { at: observedAt, validUntil: observedAt + evidenceLifetime, generation: run.generation, reason, step },
@@ -126,8 +150,8 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
   async function captureContainerLogs(force = false) {
     if (!engine?.logs || log.full || !force && clock() - loggedAt < 2_000) return;
     loggedAt = clock();
-    for (const { kind, id } of run.resources()) {
-      if (kind !== 'container' || log.full) continue;
+    for (const { kind, id, logical } of run.resources()) {
+      if (kind !== 'container' || log.full || privateLogs.has(logical)) continue;
       try {
         const output = await run.inspectResource(kind, id, (expected) => engine.logs(id, expected));
         if (!output) continue;
@@ -153,7 +177,8 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       ...values.environment(workload), HOME: home, TMPDIR: tmp, TMP: tmp, TEMP: tmp,
       SBX_RUN_ID: run.id, ...settings,
     };
-    return processes.start(run, { executable: path, args: args.slice(1), cwd, env }, log.append, optionSignal);
+    const capture = phase === 'certificateProvider' || phase === 'check' || privateLogs.has(workload.id) ? () => {} : log.append;
+    return processes.start(run, { executable: path, args: args.slice(1), cwd, env }, capture, optionSignal);
   }
 
   async function retire(handle) {
@@ -219,16 +244,16 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
     };
   }
 
-  async function start(workload) {
+  async function start(workload, previousPort) {
     try {
-      await startWorkload(workload);
+      await startWorkload(workload, previousPort);
     } catch (error) {
       if (error instanceof RunError) error.step ??= workload.id;
       throw error;
     }
   }
 
-  async function startWorkload(workload) {
+  async function startWorkload(workload, previousPort) {
     signal.throwIfAborted();
     const { id } = workload;
     const current = { generation: randomUUID() };
@@ -247,6 +272,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       await runJob(workload);
       return;
     } else {
+      current.previousPort = previousPort;
       current.triedPorts = new Set();
       await startNative(workload, current);
     }
@@ -256,7 +282,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
   async function startNative(workload, current) {
     const { id, endpoint } = workload;
     if (endpoint) {
-      const port = await automaticPort(current.triedPorts);
+      const port = await automaticPort(new Set([current.previousPort, ...current.triedPorts]));
       current.triedPorts.add(port);
       current.endpoint = makeEndpoint(workload, { port, host: '127.0.0.1', protocol: 'tcp' });
       current.token = randomUUID();
@@ -265,6 +291,10 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
     const settings = endpoint ? {
       SBX_HOST: '127.0.0.1', SBX_PORT: String(current.endpoint.port), SBX_WORKLOAD_TOKEN: current.token,
     } : {};
+    if (fixtureFields(workload).length) {
+      current.exports = await privateOutput(tmp, 'fixture');
+      settings.SBX_FIXTURE_EXPORTS = current.exports.file;
+    }
     current.child = await startProcess(workload, 'native', values.argv(workload.argvData, workload), settings, signal);
     current.settings = settings;
     await delay(45, undefined, { signal });
@@ -276,6 +306,10 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       try {
         await untilReady((probeSignal) => inspect(workload, current, probeSignal), workload.id, signal,
           timeout(workload.probe?.timeoutMs, 5_000));
+        if (current.exports && !fixtures.has(workload.id)) {
+          fixtures.set(workload.id, await loadFixture(current.exports, workload, signal,
+            AbortSignal.any([signal, AbortSignal.timeout(timeout(workload.probe?.timeoutMs, 5_000))])));
+        }
         current.readyAt = clock();
         return;
       } catch (error) {
@@ -283,9 +317,23 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
         if (!current.triedPorts?.size || current.triedPorts.size >= 3 || current.readyAt !== undefined ||
             error.code !== 'WORKLOAD_EXITED' || error.exitCode !== 98) throw error;
         await retire(current.child);
+        if (current.exports) await rm(current.exports.directory, { recursive: true, force: true });
         await startNative(workload, current);
       }
     }
+  }
+
+  function inspectPublication(id, current, health) {
+    return run.inspectResource('container', current.id, (expected, summary) => {
+      const currentPorts = (summary.ports ?? []).filter(({ PublicPort }) => PublicPort !== undefined);
+      const published = endpoints.get(id) ?? [];
+      if (summary.running && (currentPorts.length !== published.length || published.some((binding) =>
+        !currentPorts.some((port) => binding.port === port.PublicPort && binding.host === port.IP &&
+          binding.target === port.PrivatePort && binding.protocol === port.Type)))) {
+        return { changedPublication: true };
+      }
+      return health && summary.running ? engine.state(current.id, expected) : summary;
+    });
   }
 
   async function inspect(workload, current, attempt) {
@@ -293,17 +341,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
     if (current.child?.result) return problem('WORKLOAD_EXITED', id, current.child.result.code);
     if (current.id) {
       const health = probe?.kind === 'argv' || probe && !probe.kind && !probe.disabled && probe.test?.[0] !== 'NONE';
-      const verify = async (expected, summary) => {
-        const currentPorts = (summary.ports ?? []).filter(({ PublicPort }) => PublicPort !== undefined);
-        const published = endpoints.get(id) ?? [];
-        if (summary.running && (currentPorts.length !== published.length || published.some((binding) =>
-          !currentPorts.some((port) => binding.port === port.PublicPort && binding.host === port.IP &&
-            binding.target === port.PrivatePort && binding.protocol === port.Type)))) {
-          return { changedPublication: true };
-        }
-        return health && summary.running ? engine.state(current.id, expected) : summary;
-      };
-      const visible = await run.inspectResource('container', current.id, verify);
+      const visible = await inspectPublication(id, current, health);
       if (!visible || visible.changedPublication) return problem('RESOURCE_MISSING', id);
       if (!visible.running) return problem('WORKLOAD_EXITED', id, visible.exitCode);
       if (health && visible.health !== 'healthy') return problem('PROBE_FAILED', id);
@@ -324,6 +362,77 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
     }
     if (current.child?.result) return problem('WORKLOAD_EXITED', id, current.child.result.code);
     return null;
+  }
+
+  async function endpointFor(id) {
+    const current = live.get(id);
+    const endpoint = endpoints.get(id)?.find(({ protocol }) => protocol === 'tcp');
+    if (!current || !endpoint || current.readyAt === undefined) return undefined;
+    const stillCurrent = () => !signal.aborted && live.get(id) === current && !current.child?.result;
+    if (!stillCurrent()) return undefined;
+    if (current.id) {
+      // Concurrent requests can share an in-flight Docker identity inspection.
+      current.publicationCheck ??= inspectPublication(id, current, false).finally(() => {
+        current.publicationCheck = undefined;
+      });
+      const visible = await current.publicationCheck;
+      if (!visible?.running || !stillCurrent()) return undefined;
+    }
+    return { ...endpoint, token: current.token, current: stillCurrent };
+  }
+
+  async function launchListeners() {
+    for (const listener of plan.instance.listeners) {
+      signal.throwIfAborted();
+      const { id, tls, location } = listener;
+      let output;
+      if (tls.provider) {
+        output = await privateOutput(tmp, 'tls');
+        const provider = { id, location, cwd: '.', environment: [] };
+        const handle = await startProcess(provider, 'certificateProvider', values.argv(tls.provider.argv, provider),
+          { SBX_TLS_DIR: output.directory, SBX_TLS_OUTPUT: output.file }, signal);
+        const result = await waitCommand(handle, 15_000, signal);
+        if (result?.code !== 0) throw new RunError('TLS_PROVIDER', 'The certificate provider did not complete successfully.',
+          { step: id, location, exitCode: result?.code });
+      }
+      const material = await listenerTLS(listener, root, output);
+      listeners.set(id, await startGateway(listener, plan.routes, run, material,
+        (target) => endpointFor(routeTargets.get(target)), signal));
+    }
+  }
+
+  async function executeChecks(batchSignal) {
+    try {
+      await configurationStillApproved();
+    } catch {
+      throw new RunError('CHECK_APPROVAL', 'The run plan or grant changed.');
+    }
+    const checks = [];
+    for (const check of plan.checks) {
+      batchSignal.throwIfAborted();
+      const deadline = AbortSignal.timeout(checkTimeout(check.timeoutMs));
+      const attempt = AbortSignal.any([batchSignal, deadline]);
+      let result;
+      try {
+        if (check.argv) {
+          const workload = { id: check.id, location: check.location, cwd: '.',
+            environment: Object.entries(check.environment).map(([key, value]) => ({ key, value, location: check.location })) };
+          const child = await startProcess(workload, 'check', values.argv(check.argv, workload), {}, attempt);
+          const exit = await waitCommand(child, checkTimeout(check.timeoutMs), attempt);
+          result = exit?.code === 0 ? { exitCode: 0 }
+            : exit ? { code: 'CHECK_EXIT', exitCode: exit.code } : { code: 'CHECK_TIMEOUT' };
+        } else {
+          result = await httpAssertion(check, values, ({ phase, target }) =>
+            phase === 'listener' ? listeners.get(target) : endpointFor(target), attempt, run);
+        }
+      } catch (error) {
+        batchSignal.throwIfAborted();
+        result = { code: deadline.aborted ? 'CHECK_TIMEOUT' : error.code === 'CHECK_BODY_LIMIT' ? error.code : 'CHECK_UNAVAILABLE' };
+      }
+      checks.push({ id: check.id, kind: check.argv ? 'argv' : 'http', status: result.code ? 'failed' : 'passed',
+        ...result, ...(result.code && { location: check.location }) });
+    }
+    return checks;
   }
 
   async function health() {
@@ -439,17 +548,21 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
 
   async function restartPending() {
     const restarting = reloadClosure(pendingRestarts);
+    const previousPorts = new Map();
     for (const { id } of restarting.toReversed()) {
       const current = live.get(id);
       if (current) {
-        await retire(current.child);
+        previousPorts.set(id, current.endpoint?.port);
         live.delete(id);
         endpoints.delete(id);
+        fixtures.delete(id);
+        await retire(current.child);
+        if (current.exports) await rm(current.exports.directory, { recursive: true, force: true });
       }
     }
     for (const workload of restarting) {
       await checkDependencies(workload);
-      await start(workload);
+      await start(workload, previousPorts.get(workload.id));
     }
     for (const workload of restarting) await awaitReadiness(workload, live.get(workload.id));
     pendingRestarts.clear();
@@ -479,6 +592,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
 
   try {
     await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(tmp, { mode: 0o700 })]);
+    await launchListeners();
     await containers.prepare(order.filter(({ run }) => run === 'container'));
     const first = await signatures();
     lastWatch = first.watchesNow;
@@ -502,6 +616,8 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
     }
     signal.throwIfAborted();
     const status = buildFailure ? 'degraded' : 'ready';
+    stopChecks = await openCheckControl(run, signal, executeChecks);
+    signal.throwIfAborted();
     await publish(status, buildFailure ? 'BUILD_FAILED' : null);
     await onReady?.({
       version: runVersion, id: run.id, generation: run.generation, status,
@@ -529,6 +645,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
     }
   } finally {
     cancel.abort();
+    await Promise.all([stopChecks?.(), ...[...listeners.values()].map(({ close }) => close())]);
     await control;
     await captureContainerLogs(true);
   }

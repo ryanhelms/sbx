@@ -104,7 +104,7 @@ function journalController(store, record, engine) {
         });
       },
       resources: () => record.resources.filter(({ state }) => state === 'recorded')
-        .map(({ kind, id }) => ({ kind, id })),
+        .map(({ kind, id, logical }) => ({ kind, id, logical })),
       pinEngine: () => serialize(pinEngine),
       create(kind, logical, options) {
         return serialize(async () => {

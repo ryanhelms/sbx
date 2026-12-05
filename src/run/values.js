@@ -12,7 +12,7 @@ export function references(data) {
   return data?.kind === 'template' ? data.parts.filter((part) => typeof part !== 'string') : [];
 }
 
-export function runtimeValues(plan, workloads, endpoints) {
+export function runtimeValues(plan, workloads, endpoints, listeners = new Map(), fixtures = new Map()) {
   const generated = new Map();
   const string = (setting, location) => {
     if (String(setting).includes('\0')) unsupported('Runtime values cannot contain a NUL byte.', location);
@@ -42,6 +42,14 @@ export function runtimeValues(plan, workloads, endpoints) {
     if (data.phase === 'environment') {
       const row = caller.environment.find(({ key }) => key === data.field);
       return value(row.value, caller, row.location);
+    }
+    if (data.phase === 'listener') {
+      const listener = listeners.get(data.target);
+      if (listener) return data.field === 'hostPort' ? listener.port : listener[data.field];
+    }
+    if (data.phase === 'fixture') {
+      const exports = fixtures.get(caller.id);
+      if (exports && Object.hasOwn(exports, data.field)) return exports[data.field];
     }
     if (data.phase === 'containerEndpoint') {
       if (data.field === 'host') return workload.id;

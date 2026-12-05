@@ -1,3 +1,4 @@
+import { checkRun } from './checks.js';
 import { dockerBackend } from './docker.js';
 import { RunError } from './errors.js';
 import { readRunLog } from './logs.js';
@@ -10,6 +11,7 @@ export async function runCommand(command, values, id, launcher, onReady) {
   const options = { store: values['run-store'], tree: values.tree, all: values.all, id };
   if (command === 'ls') return listRuns(options);
   if (command === 'logs') return readRunLog(options);
+  if (command === 'check') return checkRun(options);
 
   const engine = values['docker-socket'] === undefined ? undefined : dockerBackend(values['docker-socket']);
   try {
