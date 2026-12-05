@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "agentflow": {
+      "source": {
+        "source": "github",
+        "repo": "ryanhelms/agentflow"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "agentflow@agentflow": true
+  },
+  "includeCoAuthoredBy": false
+}
