@@ -4,15 +4,16 @@ import { createSecureServer } from 'node:http2';
 import { request as secureRequest } from 'node:https';
 import { checkServerIdentity, connect } from 'node:tls';
 import { RunError } from './errors.js';
+import { ownershipCode } from './ownership.js';
 
 export const loopback = '127.0.0.1';
-export const workloadHeader = 'x-sbx-workload-token';
 export const runHeader = 'x-sbx-run-id';
 export const generationHeader = 'x-sbx-run-generation';
+export const errorHeader = 'x-sbx-error-code';
 
 const hopHeaders = new Set(['connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate',
   'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'http2-settings']);
-const internalHeaders = new Set([workloadHeader, runHeader, generationHeader, 'forwarded', 'via',
+const internalHeaders = new Set(['x-sbx-workload-token', runHeader, generationHeader, errorHeader, 'forwarded', 'via',
   'x-real-ip', 'x-original-url', 'x-rewrite-url']);
 
 function cleanHeaders(headers) {
@@ -86,8 +87,9 @@ function upstream(req, path, target, headers) {
   });
 }
 
-function identifies(target, response) {
-  return target.current() && (!target.token || response.headers[workloadHeader] === target.token);
+function refusalHeaders(code, identity) {
+  if (code === ownershipCode) return { ...identity, [errorHeader]: code };
+  return {};
 }
 
 function forward(req, res, path, target, identity) {
@@ -107,7 +109,10 @@ function forward(req, res, path, target, identity) {
   const fail = () => {
     if (res.destroyed) return;
     if (res.headersSent) res.destroy();
-    else res.writeHead(502).end();
+    else {
+      const code = target.failure();
+      res.writeHead(code ? 503 : 502, refusalHeaders(code, identity)).end();
+    }
   };
   outgoing.once('error', fail);
   outgoing.once('upgrade', (_response, socket) => { socket.destroy(); fail(); });
@@ -115,7 +120,7 @@ function forward(req, res, path, target, identity) {
   outgoing.once('response', (response) => {
     incoming = response;
     response.once('error', fail);
-    if (!identifies(target, response)) {
+    if (!target.current()) {
       response.destroy();
       fail();
       return;
@@ -127,8 +132,9 @@ function forward(req, res, path, target, identity) {
   req.pipe(outgoing);
 }
 
-function endUpgrade(socket, code) {
-  socket.end(`HTTP/1.1 ${code} ${STATUS_CODES[code]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+function endUpgrade(socket, code, headers = {}) {
+  const fields = Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`).join('');
+  socket.end(`HTTP/1.1 ${code} ${STATUS_CODES[code]}\r\nConnection: close\r\nContent-Length: 0\r\n${fields}\r\n`);
 }
 
 function upgrade(req, socket, head, path, target, identity) {
@@ -137,19 +143,23 @@ function upgrade(req, socket, head, path, target, identity) {
   delete headers['content-length'];
   delete headers.expect;
   const outgoing = upstream(req, path, target, { ...headers, connection: 'Upgrade', upgrade: 'websocket' });
+  const fail = () => {
+    const code = target.failure();
+    if (!socket.destroyed) endUpgrade(socket, code ? 503 : 502, refusalHeaders(code, identity));
+  };
   socket.once('close', () => outgoing.destroy());
-  outgoing.once('error', () => endUpgrade(socket, 502));
+  outgoing.once('error', fail);
   outgoing.setTimeout(5_000, () => outgoing.destroy(new Error('Upstream upgrade timed out')));
   outgoing.once('response', (response) => {
     response.destroy();
-    endUpgrade(socket, 502);
+    fail();
   });
   outgoing.once('upgrade', (response, peer, first) => {
     peer.on('error', () => socket.destroy());
-    if (socket.destroyed || !identifies(target, response) || response.statusCode !== 101 ||
+    if (socket.destroyed || !target.current() || response.statusCode !== 101 ||
         response.headers.upgrade?.toLowerCase() !== 'websocket') {
       peer.destroy();
-      if (!socket.destroyed) endUpgrade(socket, 502);
+      fail();
       return;
     }
     peer.setTimeout(0);
@@ -207,10 +217,10 @@ export async function startGateway(listener, routes, run, tls, resolveTarget, si
     Promise.resolve(resolveTarget(match.route.target)).then((target) => {
       if (res.destroyed) return;
       if (target?.current()) forward(req, res, match.path, target, identity);
-      else { req.resume(); res.writeHead(503).end(); }
-    }).catch(() => {
+      else { req.resume(); res.writeHead(503, refusalHeaders(target?.failure(), identity)).end(); }
+    }).catch((error) => {
       req.resume();
-      if (!res.destroyed) res.writeHead(503).end();
+      if (!res.destroyed) res.writeHead(503, refusalHeaders(error.code, identity)).end();
     });
   });
   server.on('upgrade', (req, socket, head) => {
@@ -225,8 +235,10 @@ export async function startGateway(listener, routes, run, tls, resolveTarget, si
     Promise.resolve(resolveTarget(match.route.target)).then((target) => {
       if (socket.destroyed) return;
       if (target?.current()) upgrade(req, socket, head, match.path, target, identity);
-      else endUpgrade(socket, 503);
-    }).catch(() => { if (!socket.destroyed) endUpgrade(socket, 503); });
+      else endUpgrade(socket, 503, refusalHeaders(target?.failure(), identity));
+    }).catch((error) => {
+      if (!socket.destroyed) endUpgrade(socket, 503, refusalHeaders(error.code, identity));
+    });
   });
   server.on('connect', (_req, socket) => socket.destroy());
   server.on('sessionError', () => {});

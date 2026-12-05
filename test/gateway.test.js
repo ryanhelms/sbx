@@ -25,7 +25,6 @@ const app = `
   const { createHash } = require('node:crypto');
   const { createServer } = require('node:http');
   const fs = require('node:fs');
-  const token = process.env.SBX_WORKLOAD_TOKEN;
   const server = createServer((req, res) => {
     if (req.url === '/wrong') {
       const { get } = require('node:http');
@@ -35,7 +34,6 @@ const app = `
       }).on('error', () => res.writeHead(502).end());
       return;
     }
-    res.setHeader('x-sbx-workload-token', token);
     res.setHeader('x-sbx-run-id', 'upstream-spoof');
     res.setHeader('Connection', 'x-hop-response');
     res.setHeader('x-hop-response', 'remove me');
@@ -73,7 +71,7 @@ const app = `
     const accept = createHash('sha1')
       .update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     socket.write('HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n' +
-      'Sec-WebSocket-Accept: ' + accept + '\\r\\nX-Sbx-Workload-Token: ' + token + '\\r\\n\\r\\n');
+      'Sec-WebSocket-Accept: ' + accept + '\\r\\n\\r\\n');
     socket.write(Buffer.from([0x81, 4, 100, 105, 97, 108]));
     socket.on('data', (data) => {
       if (data[0] === 0x88) socket.end(Buffer.from([0x88, 0]));
@@ -152,7 +150,9 @@ async function fixture(t, data = {}, files = {}, prepare) {
 
 function tlsFiles(base, tree, san = 'IP:127.0.0.1') {
   const env = { HOME: base, TMPDIR: base, OPENSSL_CONF: join(base, 'openssl.cnf') };
-  const run = (...args) => execFileSync('openssl', args, { cwd: tree, env, stdio: 'pipe', timeout: 5_000 });
+  const run = (...args) => execFileSync('/usr/bin/openssl', args, {
+    cwd: tree, env, stdio: 'pipe', timeout: 5_000, maxBuffer: 1024 * 1024,
+  });
   return (async () => {
     await writeFile(env.OPENSSL_CONF, '[req]\ndistinguished_name=req_dn\n[req_dn]\n');
     await writeFile(join(tree, 'extensions'), 'subjectAltName=' + san + '\nextendedKeyUsage=serverAuth\n');
@@ -315,6 +315,46 @@ test('explicit CA verifies the WebSocket TLS stream and a cross-origin upgrade i
   assert.equal(check.result.checks[0].status, 'passed');
 });
 
+test('port ownership serves an unmodified HTTP and WebSocket app through the gateway', async (t) => {
+  const f = await fixture(t, {
+    services: { lamp: { ...web, argv: [process.execPath, 'serve.cjs', ref('services.lamp.hostPort')] } },
+    routes: { app: prefix('/', { websocket: true }) },
+  }, {
+    'serve.cjs': `
+      const { createHash } = require('node:crypto');
+      const { createServer } = require('node:http');
+      const server = createServer((_req, res) => res.end('violet dial'));
+      server.on('upgrade', (req, socket) => {
+        const accept = createHash('sha1')
+          .update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+        socket.write('HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n' +
+          'Sec-WebSocket-Accept: ' + accept + '\\r\\n\\r\\n');
+        socket.write(Buffer.from([0x81, 4, 100, 105, 97, 108]));
+      });
+      server.listen(Number(process.argv[2]), '127.0.0.1');
+    `,
+  });
+  const { origin, result } = await f.up();
+  const response = await reply(origin);
+  assert.equal(response.status, 200);
+  assert.equal(response.body, 'violet dial');
+  assert.equal(response.headers['x-sbx-run-id'], result.id);
+  assert.equal(response.headers['x-sbx-run-generation'], result.generation);
+
+  const socket = new WebSocket(origin.replace('http:', 'ws:') + '/socket');
+  try {
+    const message = await new Promise((resolve, reject) => {
+      const signal = AbortSignal.timeout(3_000);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      socket.addEventListener('message', ({ data }) => resolve(data), { once: true, signal });
+      socket.addEventListener('error', reject, { once: true, signal });
+    });
+    assert.equal(message, 'dial');
+  } finally {
+    socket.close();
+  }
+});
+
 test('a certificate with the wrong name fails before the origin is advertised', async (t) => {
   const f = await fixture(t, { instance: { listeners: { ui: { tls: filesTLS } } } }, {},
     (base, tree) => tlsFiles(base, tree, 'DNS:rival.invalid'));
@@ -354,8 +394,8 @@ test('bounded checks use owned identities and fixture exports without exposing s
       anonymous: { url: ref('listeners.ui.origin') + '/auth', status: 401, bodyIncludes: 'sign in' },
       signedIn: { argv: [process.execPath, 'signed.cjs'], authenticated: true,
         environment: { DIAL_PASS: ref('services.login.outputs.pass'), DIAL_ORIGIN: ref('listeners.ui.origin') } },
-      wrong: { url: ref('services.lamp.origin') + '/wrong', status: 200 },
-      wrongViaGateway: { url: ref('listeners.ui.origin') + '/wrong', status: 200 },
+      proxied: { url: ref('services.lamp.origin') + '/wrong', status: 200 },
+      proxiedViaGateway: { url: ref('listeners.ui.origin') + '/wrong', status: 200 },
       timed: { argv: [process.execPath, 'wait.cjs'], timeoutMs: 250 },
     },
   }, {
@@ -384,7 +424,7 @@ test('bounded checks use owned identities and fixture exports without exposing s
   assert.equal(check.result.id, id);
   assert.deepEqual(check.result.checks.map(({ id, status, code }) => [id, status, code]), [
     ['anonymous', 'passed', undefined], ['signedIn', 'passed', undefined],
-    ['wrong', 'failed', 'CHECK_IDENTITY'], ['wrongViaGateway', 'failed', 'CHECK_IDENTITY'], ['timed', 'failed', 'CHECK_TIMEOUT'],
+    ['proxied', 'passed', undefined], ['proxiedViaGateway', 'passed', undefined], ['timed', 'failed', 'CHECK_TIMEOUT'],
   ]);
   assert.equal(check.result.checks[0].actualStatus, 401);
   assert.equal((await f.command('ls').closed).result.runs[0].status, 'ready');

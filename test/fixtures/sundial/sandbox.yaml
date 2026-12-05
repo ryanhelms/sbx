@@ -10,7 +10,6 @@ services:
       - -e
       - |
         require('node:http').createServer((_request, response) => {
-          response.setHeader('x-sbx-workload-token', process.env.SBX_WORKLOAD_TOKEN);
           response.end(JSON.stringify({mode: process.env.DISPLAY_MODE, phase: process.env.PHASE}));
         }).listen(Number(process.argv[1]), '127.0.0.1');
       - "${services.dial.hostPort}"

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer, get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -24,12 +25,20 @@ const http = require('node:http');
 const fs = require('node:fs');
 const value = fs.existsSync('output') ? fs.readFileSync('output', 'utf8') : 'alive';
 http.createServer((request, response) => {
-  response.setHeader('x-sbx-workload-token', process.env.SBX_WORKLOAD_TOKEN);
   response.end(value);
 }).listen(Number(process.argv[2]), '127.0.0.1', () => {
   console.log('serving ' + value);
 });
 `;
+
+const routeChecks = {
+  instance: { listeners: { panel: {} } },
+  routes: { dial: { listener: 'panel', match: { kind: 'prefix', path: '/' }, target: 'lamp', websocket: true } },
+  checks: {
+    direct: { url: reference('services.lamp.origin'), status: 200 },
+    gateway: { url: reference('listeners.panel.origin'), status: 200 },
+  },
+};
 
 async function fixture(t, data, files = {}) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'workbench-execution-')));
@@ -62,7 +71,11 @@ function command(f, action, ...args) {
   });
   let stdout = '';
   let stderr = '';
-  child.stdout.setEncoding('utf8').on('data', (data) => { stdout += data; });
+  const ready = Promise.withResolvers();
+  child.stdout.setEncoding('utf8').on('data', (data) => {
+    stdout += data;
+    try { ready.resolve(JSON.parse(stdout)); } catch {}
+  });
   child.stderr.setEncoding('utf8').on('data', (data) => { stderr += data; });
   const output = () => { try { return JSON.parse(stdout); } catch {} };
   const deadline = setTimeout(() => {
@@ -73,7 +86,7 @@ function command(f, action, ...args) {
     return { code, stdout, stderr, result: output() };
   });
   f.sessions.push({ child, closed });
-  return { child, closed, output };
+  return { child, closed, ready: ready.promise };
 }
 
 async function until(read, limit = 15_000) {
@@ -89,7 +102,7 @@ async function until(read, limit = 15_000) {
 async function up(f) {
   const started = command(f, 'up');
   const result = await Promise.race([
-    until(started.output),
+    started.ready,
     started.closed.then(({ code, stderr }) => assert.fail(`up exited ${code}: ${stderr}`)),
   ]);
   assert.equal(result.status, 'ready');
@@ -169,12 +182,205 @@ test('reports job exit, denies its dependent, and succeeds after correcting the 
   t.diagnostic(`job exit 7, up exit 1, failed run ${error.runId} drained, rerun ${live.result.id} ready`);
 });
 
-test('reports native startup exit and never treats a wrong-run endpoint as ready', async (t) => {
+test('reports native startup exit with the program exit code', async (t) => {
   const f = await fixture(t, { services: { lamp: web() } }, { 'serve.cjs': 'process.exit(13);' });
   const early = await childFailure(f, 'WORKLOAD_EXITED', 'lamp');
   assert.equal(early.exitCode, 13);
-  await writeFile(join(f.tree, 'serve.cjs'), server.replace('process.env.SBX_WORKLOAD_TOKEN', "'foreign-run'"));
-  await childFailure(f, 'PROBE_IDENTITY', 'lamp');
+});
+
+test('port ownership accepts a server spawned by the native command', async (t) => {
+  const f = await fixture(t, {
+    services: { lamp: web({ argv: [process.execPath, 'parent.cjs', reference('services.lamp.hostPort')] }) },
+  }, {
+    'parent.cjs': `
+      const child = require('node:child_process').spawn(process.execPath, ['serve.cjs', process.argv[2]],
+        { stdio: 'inherit' });
+      child.on('exit', (code) => { process.exitCode = code ?? 1; });
+    `,
+    'serve.cjs': server,
+  });
+  const { result } = await up(f);
+  assert.equal(await contents(result.endpoints[0]), 'alive');
+});
+
+async function foreignListener(t, port, reusePort = false) {
+  let hits = 0;
+  const listener = createServer((_request, response) => {
+    hits++;
+    response.end('outside the run');
+  });
+  t.after(() => new Promise((resolve) => {
+    listener.close(resolve);
+    listener.closeAllConnections();
+  }));
+  listener.listen({ port, host: '127.0.0.1', reusePort });
+  await once(listener, 'listening');
+  return () => hits;
+}
+
+test('port ownership refuses readiness when an outside process listens on the assigned port', async (t) => {
+  const f = await fixture(t, { services: { lamp: web() } }, { 'serve.cjs': `
+    require('node:fs').writeFileSync('assigned-port', process.argv[2]);
+    setInterval(() => {}, 1_000);
+  ` });
+  const startup = command(f, 'up');
+  const port = await until(() => readFile(join(f.tree, 'assigned-port'), 'utf8').catch(() => undefined));
+  const hits = await foreignListener(t, Number(port));
+  const { code, stderr } = await startup.closed;
+  assert.equal(code, 1, stderr);
+  assert.equal(JSON.parse(stderr).error.code, 'ENDPOINT_OWNERSHIP');
+  assert.equal(hits(), 0);
+});
+
+test('port ownership detects takeover after readiness and blocks the gateway and checks', async (t) => {
+  const f = await fixture(t, { ...routeChecks, services: { lamp: web() } }, { 'serve.cjs': server
+    .replace('http.createServer', 'const app = http.createServer') + `
+    const watch = setInterval(() => {
+      if (!fs.existsSync('release-port')) return;
+      clearInterval(watch);
+      app.close(() => fs.writeFileSync('port-closed', 'yes'));
+      app.closeAllConnections();
+    }, 20);
+    setInterval(() => {}, 1_000);
+  ` });
+  const { result } = await up(f);
+  await writeFile(join(f.tree, 'release-port'), '');
+  await until(() => readFile(join(f.tree, 'port-closed'), 'utf8').catch(() => undefined));
+  const hits = await foreignListener(t, result.endpoints[0].port);
+  await until(async () => (await list(f)).evidence.reason === 'ENDPOINT_OWNERSHIP');
+  const before = hits();
+  const denied = await fetch(result.listeners[0].origin, { signal: AbortSignal.timeout(3_000) });
+  assert.equal(denied.status, 503);
+  assert.equal(denied.headers.get('x-sbx-error-code'), 'ENDPOINT_OWNERSHIP');
+  await denied.body.cancel();
+  const upgrade = get(result.listeners[0].origin, {
+    agent: false, signal: AbortSignal.timeout(3_000), headers: {
+      connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13',
+      'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+    },
+  });
+  upgrade.on('upgrade', (_response, socket) => socket.destroy());
+  const [response] = await once(upgrade, 'response');
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.headers['x-sbx-error-code'], 'ENDPOINT_OWNERSHIP');
+  response.resume();
+  const checked = await command(f, 'check', result.id).closed;
+  assert.equal(checked.code, 1, checked.stderr);
+  assert.deepEqual(checked.result.checks.map(({ code }) => code), ['ENDPOINT_OWNERSHIP', 'ENDPOINT_OWNERSHIP']);
+  assert.equal((await list(f)).status, 'degraded');
+  assert.equal(hits(), before, 'nothing reaches the outside listener once the run has reported it');
+});
+
+test('port ownership preserves check refusal for another run’s endpoint', async (t) => {
+  const f = await fixture(t, { ...routeChecks, services: { lamp: web() } }, { 'serve.cjs': server });
+  const first = (await up(f)).result;
+  const other = (await up(f)).result;
+  const { httpAssertion } = await import('../src/run/checks.js');
+  for (const [phase, foreign] of [['hostEndpoint', other.endpoints[0]], ['listener', other.listeners[0]]]) {
+    const own = phase === 'listener' ? first.listeners[0] : first.endpoints[0];
+    const check = { url: { kind: 'reference', phase, target: own.id ?? own.workload, field: 'origin' } };
+    const actual = await httpAssertion(check, { value: () => foreign.origin }, () => ({
+      ...(phase === 'listener' ? foreign : own), current: () => true,
+    }), AbortSignal.timeout(3_000), first);
+    assert.deepEqual(actual, { code: 'CHECK_IDENTITY' });
+  }
+});
+
+test('port ownership rejects a foreign SO_REUSEPORT listener beside the workload on Linux', {
+  skip: process.platform !== 'linux',
+}, async (t) => {
+  const f = await fixture(t, { ...routeChecks, services: { lamp: web() } }, { 'serve.cjs': server.replace(
+    ".listen(Number(process.argv[2]), '127.0.0.1',", ".listen({ port: Number(process.argv[2]), host: '127.0.0.1', reusePort: true },",
+  ) });
+  const { result } = await up(f);
+  const hits = await foreignListener(t, result.endpoints[0].port, true);
+  await until(async () => (await list(f)).evidence.reason === 'ENDPOINT_OWNERSHIP');
+  const before = hits();
+  const reply = await fetch(result.listeners[0].origin, { signal: AbortSignal.timeout(3_000) });
+  assert.equal(reply.status, 503);
+  assert.equal(reply.headers.get('x-sbx-error-code'), 'ENDPOINT_OWNERSHIP');
+  await reply.body.cancel();
+  assert.equal(hits(), before);
+});
+
+test('a ready native workload that exits is reported as exited, not as unowned', async (t) => {
+  const argv = { argv: [process.execPath, '-e', ''], environment: { LAMP: reference('services.lamp.origin') } };
+  const f = await fixture(t, { ...routeChecks, checks: { ...routeChecks.checks, argv }, services: { lamp: web() } }, { 'serve.cjs': server + `
+    setInterval(() => { if (fs.existsSync('stop-now')) process.exit(3); }, 20);
+  ` });
+  const { result } = await up(f);
+  await writeFile(join(f.tree, 'stop-now'), '');
+  await until(async () => (await list(f)).evidence.reason === 'WORKLOAD_EXITED');
+  assert.equal((await list(f)).status, 'degraded');
+  const reply = await fetch(result.listeners[0].origin, { signal: AbortSignal.timeout(3_000) });
+  assert.equal(reply.status, 503);
+  assert.equal(reply.headers.get('x-sbx-error-code'), null);
+  await reply.body.cancel();
+  const checked = await command(f, 'check', result.id).closed;
+  assert.equal(checked.code, 1, checked.stderr);
+  assert.deepEqual(checked.result.checks.map(({ id, code }) => [id, code]),
+    [['direct', 'CHECK_UNAVAILABLE'], ['gateway', 'CHECK_IDENTITY'], ['argv', 'CHECK_UNAVAILABLE']]);
+  assert.equal((await list(f)).evidence.reason, 'WORKLOAD_EXITED');
+});
+
+test('forwarded requests reuse a recent ownership observation', async (t) => {
+  const f = await fixture(t, { ...routeChecks, services: { lamp: web() } }, { 'serve.cjs': server });
+  const { runWorkloads } = await import('../src/run/runtime.js');
+  const stop = new AbortController();
+  const ready = Promise.withResolvers();
+  let reads = 0;
+  const running = runWorkloads({ tree: f.tree }, f.authority, {
+    ...f, signal: stop.signal, onReady: ready.resolve, pollMs: 50,
+    async verifyListener() { reads++; return true; },
+  });
+  try {
+    const result = await Promise.race([ready.promise, running.then(() => assert.fail('Run stopped before readiness'))]);
+    const before = reads;
+    for (let i = 0; i < 40; i++) {
+      assert.equal((await contents({ origin: result.listeners[0].origin })), 'alive');
+    }
+    assert.ok(reads - before < 10, `40 requests started ${reads - before} lookups`);
+  } finally {
+    stop.abort();
+    await running;
+  }
+});
+
+test('port ownership fails closed when the ownership source cannot be read', async (t) => {
+  const f = await fixture(t, { ...routeChecks, services: { lamp: web() } }, { 'serve.cjs': server });
+  const { listRuns, runWorkloads } = await import('../src/run/runtime.js');
+  const stop = new AbortController();
+  const ready = Promise.withResolvers();
+  let unreadable = false;
+  const running = runWorkloads({ tree: f.tree }, f.authority, {
+    ...f, signal: stop.signal, onReady: ready.resolve, pollMs: 50,
+    async verifyListener() {
+      if (unreadable) throw Object.assign(new Error('Ownership data denied'), { code: 'EACCES' });
+      return true;
+    },
+  });
+  try {
+    const result = await Promise.race([ready.promise, running.then(() => assert.fail('Run stopped before readiness'))]);
+    unreadable = true;
+    await until(async () => (await listRuns(f)).runs[0].status === 'unknown');
+    const denied = await fetch(result.listeners[0].origin, { signal: AbortSignal.timeout(3_000) });
+    assert.equal(denied.status, 503);
+    assert.equal(denied.headers.get('x-sbx-error-code'), 'ENDPOINT_OWNERSHIP');
+    await denied.body.cancel();
+    const checked = await command(f, 'check', result.id).closed;
+    assert.equal(checked.code, 1, checked.stderr);
+    assert.deepEqual(checked.result.checks.map(({ code }) => code), ['ENDPOINT_OWNERSHIP', 'ENDPOINT_OWNERSHIP']);
+    await until(async () => {
+      const [run] = (await listRuns(f)).runs;
+      return run.status === 'unknown' && run.evidence.reason === 'ENDPOINT_OWNERSHIP';
+    });
+    unreadable = false;
+    const recovered = await command(f, 'check', result.id).closed;
+    assert.equal(recovered.code, 0, recovered.stderr);
+  } finally {
+    stop.abort();
+    await running;
+  }
 });
 
 test('preflight rejects an unsupported native binding before allocating a run', async (t) => {
@@ -199,7 +405,7 @@ test('a started dependency can launch its consumer before the provider is health
   assert.equal((await up(f)).result.status, 'ready');
 });
 
-test('probes a native TCP identity and retries a reported collision with a fresh port', async (t) => {
+test('probes an owned native TCP listener and retries a reported collision with a fresh port', async (t) => {
   const f = await fixture(t, { services: { lamp: web({ probe: { kind: 'tcp', timeoutMs: 2_500 } }) } }, {
     'serve.cjs': `
       const fs = require('node:fs');
@@ -208,8 +414,7 @@ test('probes a native TCP identity and retries a reported collision with a fresh
         fs.writeFileSync('first-port', String(port));
         process.exit(98);
       }
-      const greeting = process.env.SBX_WORKLOAD_TOKEN + '\\n';
-      require('node:net').createServer((socket) => socket.end(greeting)).listen(port, '127.0.0.1');
+      require('node:net').createServer((socket) => socket.end()).listen(port, '127.0.0.1');
     `,
   });
   const result = await up(f);
