@@ -1,0 +1,164 @@
+import { join } from 'node:path';
+import { projectPath } from '../plan/config.js';
+import { deny, digest, resolveExecutable } from './identity.js';
+
+const denialCodes = {
+  image: 'TRUST_IMAGE', mount: 'TRUST_MOUNT', build: 'TRUST_BUILD', path: 'TRUST_PATH', input: 'TRUST_INPUT',
+  executable: 'TRUST_EXECUTABLE', network: 'TRUST_NETWORK', alias: 'TRUST_NETWORK',
+  publication: 'TRUST_NETWORK', endpoint: 'TRUST_NETWORK', listener: 'TRUST_NETWORK', route: 'TRUST_NETWORK',
+};
+
+export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
+  const { capabilities, inputs } = plan;
+  const root = plan.inventory.tree.root;
+  const workloads = new Map(plan.workloads.map((workload) => [workload.id, workload]));
+  const checks = new Map(plan.checks.map((check) => [check.id, check]));
+  const jobs = new Set(capabilities.jobs.map(({ id }) => id));
+  const rows = [];
+  const resolvedExecutables = new Map();
+
+  function add(kind, id, scope, location, opaque) {
+    const capability = { kind, id, scope };
+    if (opaque !== undefined) capability.detail = digest(opaque);
+    rows.push({ capability, location });
+  }
+
+  async function pathAt(path, type, location, future = false) {
+    const canonical = await projectPath(root, path, type, location, { future });
+    if (canonical !== path) deny('TRUST_PATH', 'A resolved path changed during preflight.', location);
+    return canonical;
+  }
+
+  async function hostCommand(id, phase, command, argv, location) {
+    if (!resolvedExecutables.has(command)) {
+      resolvedExecutables.set(command, await resolveExecutable(command, executableDirs, checkoutRoots, location));
+    }
+    add('executable', id, { phase, ...resolvedExecutables.get(command) }, location);
+    add('command', id, { phase }, location, argv);
+  }
+
+  function endpoint(kind, id, descriptor, location) {
+    const { port, ...scope } = descriptor;
+    if (port?.kind === 'reference') {
+      const input = inputs[port.field];
+      const allowed = input.values.length ? input.values : [input.default].filter((value) => value !== undefined);
+      if (!allowed.length) deny('TRUST_NETWORK', 'A port input requires a default or finite allowed values.', location);
+      add(kind, id, { ...scope, port: { input: port.field, domain: port.domain } }, location,
+        { allowed, default: input.default });
+      return;
+    }
+    add(kind, id, { ...scope, port: port?.kind === 'literal' ? port.value : port }, location);
+  }
+
+  if (capabilities.network) add('network', null, capabilities.network);
+  add('lifetime', null, {
+    ttlSeconds: plan.instance.ttlSeconds, expireWhenTreeVanishes: plan.instance.expireWhenTreeVanishes,
+  });
+
+  for (const [id, input] of Object.entries(inputs)) {
+    if (input.type !== 'file') {
+      add('input', id, { type: input.type }, input.location, { default: input.default, values: input.values });
+      continue;
+    }
+    for (const path of new Set([input.default, ...input.values])) {
+      if (path === undefined) continue;
+      await pathAt(path, 'file', input.location);
+      add('path', id, { use: 'fileInput' }, input.location, path);
+    }
+  }
+
+  for (const { id, image, build, ports, storage, networkAliases } of capabilities.containers) {
+    const { location, argv, argvData, entrypoint } = workloads.get(id);
+    if (image) add('image', id, { image }, location);
+    if (build) {
+      const context = await pathAt(build.context, 'directory', location);
+      const dockerfile = await pathAt(build.dockerfile ?? join(context, 'Dockerfile'), 'file', location);
+      add('build', id, { context, dockerfile }, location);
+    }
+    for (const { location: at, ...port } of ports) add('publication', id, port, at);
+    for (const { location: at, ...mount } of storage) add('mount', id, mount, at);
+    for (const alias of networkAliases ?? []) add('alias', id, { alias }, location);
+    add('command', id, { phase: 'container' }, location, { argv: argvData ?? argv, entrypoint });
+  }
+
+  for (const { id, cwd, executable, endpoint: binding, watch } of capabilities.native) {
+    const workload = workloads.get(id);
+    if (workload.origin === 'job' && !jobs.has(id)) continue;
+    const { location, argvData } = workload;
+    add('path', id, { use: 'cwd', path: await pathAt(cwd, 'directory', location) }, location);
+    for (const path of watch) {
+      add('path', id, { use: 'watch', path: await pathAt(path, 'path', location, true) }, location);
+    }
+    if (binding) endpoint('endpoint', id, binding, location);
+    await hostCommand(id, 'native', executable, argvData, location);
+  }
+
+  for (const { id, stage, enabledBy, onFailure, timeoutMs, consumers, ...job } of capabilities.jobs) {
+    const { location } = workloads.get(id);
+    add('job', id, { stage, enabledBy, onFailure, timeoutMs, consumers }, location);
+    for (const field of ['inputs', 'exclude', 'outputs']) {
+      for (const path of job[field] ?? []) {
+        add('path', id, { use: `job.${field}`, path: await pathAt(path, 'path', location, true) }, location);
+      }
+    }
+  }
+
+  for (const { id, tls, location, ...binding } of capabilities.listeners) {
+    endpoint('listener', id, { ...binding, tls: tls === 'off' ? 'off' : tls.provider ? 'provider' : 'files' }, location);
+    if (tls?.provider) {
+      await hostCommand(id, 'certificateProvider', tls.provider.argv[0].value, tls.provider.argv, location);
+    } else if (tls !== 'off') {
+      for (const [field, path] of Object.entries(tls)) {
+        add('path', id, { use: `tls.${field}`, path: await pathAt(path, 'file', location) }, location);
+      }
+    }
+  }
+
+  for (const { id, location, ...route } of capabilities.routes) add('route', id, route, location);
+
+  for (const { id, probe } of capabilities.probes) {
+    const workload = workloads.get(id);
+    if (workload.origin === 'job' && !jobs.has(id)) continue;
+    const { location } = workload;
+    add('probe', id, { kind: probe.kind ?? 'compose' }, location, probe);
+    if (workload.run === 'native' && probe.argv) {
+      await hostCommand(id, 'probe', probe.argv[0].value, probe.argv, location);
+    }
+  }
+
+  for (const { id, executable, authenticated, mutating, url } of capabilities.checks) {
+    const { location, argv, method, environment, timeoutMs } = checks.get(id);
+    add('check', id, { method, authenticated, mutating, timeoutMs }, location, url);
+    if (executable !== undefined) await hostCommand(id, 'check', executable, argv, location);
+    for (const [key, value] of Object.entries(environment)) {
+      add('environment', id, { phase: 'check', key }, location, value);
+    }
+  }
+
+  for (const workload of workloads.values()) {
+    if (!workload.active || !['native', 'container'].includes(workload.run) ||
+        (workload.origin === 'job' && !jobs.has(workload.id))) continue;
+    for (const { key, action, value, location } of workload.environment) {
+      if (action !== 'drop') add('environment', workload.id, { phase: 'workload', key, action }, location, value);
+    }
+    for (const [key, { value, sensitive, location }] of Object.entries(workload.outputValues)) {
+      add('output', workload.id, { key, sensitive, type: value.domain }, location, value);
+    }
+  }
+  return rows;
+}
+
+export function requireCapabilities(requests, approved) {
+  const allowed = new Set(approved.map(digest));
+  for (const { capability, location } of requests) {
+    if (!allowed.has(digest(capability))) {
+      const { kind } = capability;
+      deny(denialCodes[kind] ?? 'TRUST_CAPABILITY', `The ${kind} capability is outside the approved grant.`, location);
+    }
+  }
+}
+
+export function summarizeCapabilities(capabilities) {
+  return capabilities.map(({ detail, ...capability }) =>
+    detail === undefined ? capability : { ...capability, detail: '[redacted]' });
+}

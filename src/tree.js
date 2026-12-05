@@ -65,15 +65,28 @@ async function gitAt(root) {
   const pointer = await readGitFile(marker);
   const match = /^gitdir: ([^\r\n\0]+)$/.exec(pointer ?? '');
   if (!match) throw invalidGit();
-  const gitDir = resolve(root, match[1]);
-  const worktrees = dirname(gitDir);
-  if (basename(worktrees) !== 'worktrees') throw invalidGit();
-  const commonDir = dirname(worktrees);
-  const backlink = await readGitFile(join(gitDir, 'gitdir'));
-  if (!backlink || resolve(gitDir, backlink) !== marker) throw invalidGit();
-  const shared = await readGitFile(join(gitDir, 'commondir'));
-  if (!shared || resolve(gitDir, shared) !== commonDir) throw invalidGit();
-  return { gitDir, commonDir, linked: true, revision: await revisionAt(gitDir, commonDir) };
+  const pointerPath = resolve(root, match[1]);
+  const registry = dirname(pointerPath);
+  if (basename(registry) !== 'worktrees') throw invalidGit();
+  try {
+    if (!(await lstat(dirname(registry))).isDirectory()) throw invalidGit();
+    const commonDir = await realpath(dirname(registry));
+    const worktrees = join(commonDir, 'worktrees');
+    const gitDir = join(worktrees, basename(pointerPath));
+    for (const directory of [worktrees, gitDir]) {
+      if (await realpath(directory) !== directory || !(await lstat(directory)).isDirectory()) throw invalidGit();
+    }
+    const backlink = await readGitFile(join(gitDir, 'gitdir'));
+    const shared = await readGitFile(join(gitDir, 'commondir'));
+    if (!backlink || !shared) throw invalidGit();
+    const registeredMarker = resolve(gitDir, backlink);
+    if (!(await lstat(registeredMarker)).isFile() || await realpath(registeredMarker) !== marker ||
+        await realpath(resolve(gitDir, shared)) !== commonDir) throw invalidGit();
+    return { gitDir, commonDir, linked: true, revision: await revisionAt(gitDir, commonDir) };
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw invalidGit();
+    throw error;
+  }
 }
 
 export async function readTree(path) {

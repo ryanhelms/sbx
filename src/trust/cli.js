@@ -1,0 +1,35 @@
+import { createInterface } from 'node:readline';
+import { checkTrust, enrollTrust, reviewTrust, revokeTrust } from './index.js';
+import { deny } from './identity.js';
+
+async function operatorInput(prompt) {
+  if (!process.stdin.isTTY) deny('TRUST_OPERATOR_REQUIRED', 'Grant changes require an operator terminal.');
+  const input = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
+  try {
+    process.stderr.write(prompt);
+    for await (const line of input) return line.trim();
+    deny('TRUST_OPERATOR_REQUIRED', 'No operator confirmation was received.');
+  } finally {
+    input.close();
+  }
+}
+
+export async function trustCommand(action, options, launcher) {
+  const { 'grant-store': grantStore, 'linked-root': linkedRoots, 'exec-dir': executableDirs, ...plan } = options;
+  const authority = { grantStore, linkedRoots, executableDirs, launcher };
+  switch (action) {
+    case 'review':
+      return reviewTrust(plan, authority);
+    case 'check':
+      return checkTrust(plan, authority);
+    case 'enroll': {
+      const reviewId = await operatorInput('Paste the review ID to enroll this checkout family: ');
+      return enrollTrust(plan, authority, reviewId);
+    }
+    case 'revoke': {
+      const confirmation = await operatorInput('Type revoke to remove the grant for the selected checkout family: ');
+      if (confirmation !== 'revoke') deny('TRUST_OPERATOR_REQUIRED', 'Revocation requires explicit confirmation.');
+      return revokeTrust(plan.tree, authority);
+    }
+  }
+}
