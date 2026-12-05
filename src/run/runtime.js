@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, realpath, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { seedDatabase } from '../seed/postgres.js';
 import { withApprovedPlan } from '../trust/index.js';
 import { fingerprint, outputTransaction, withBuildLock } from './builds.js';
 import { httpAssertion, openCheckControl } from './checks.js';
 import { containerLauncher } from './containers.js';
 import { RunError } from './errors.js';
 import { fixtureFields, listenerTLS, loadFixture, privateOutput } from './exports.js';
+import { redactLogStream } from './logs.js';
 import { startGateway } from './gateway.js';
 import { listenerVerifier, ownershipCode } from './ownership.js';
 import { edgesOf, prepareRuntime, targetOf } from './preflight.js';
@@ -58,8 +60,8 @@ export function runWorkloads(options, authority, runtime) {
 }
 
 function comparable(plan) {
-  const { workloads, inputs, jobs, instance, routes, checks, overlay } = plan;
-  return JSON.stringify({ workloads, inputs, jobs, instance, routes, checks, overlay, source: plan.inventory.source });
+  const { workloads, inputs, jobs, identities, instance, routes, checks, overlay } = plan;
+  return JSON.stringify({ workloads, inputs, jobs, identities, instance, routes, checks, overlay, source: plan.inventory.source });
 }
 
 async function execute({ plan, executables, run, prepared, log }, options, authority, runtime, processes, verifyListener) {
@@ -69,8 +71,11 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
   const live = new Map();
   const fixtures = new Map();
   const listeners = new Map();
+  const seeds = new Map();
   const jobStates = new Map([...jobs].map(([id, { status }]) => [id, { status }]));
   const values = runtimeValues(plan, workloads, endpoints, listeners, fixtures);
+  const passwords = Object.values(values.identities).map(({ password }) => password);
+  const redact = (value) => passwords.reduce((text, password) => text.replaceAll(password, '[redacted]'), value);
   const containers = containerLauncher(run, engine, values);
   const cancel = new AbortController();
   const signal = runtime.signal ? AbortSignal.any([cancel.signal, runtime.signal]) : cancel.signal;
@@ -93,6 +98,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
 
   function carriesSensitive(data, workload) {
     return references(data).some(({ phase, field, target }) => {
+      if (phase === 'identity') return field === 'password';
       if (phase === 'environment') {
         return carriesSensitive(workload.environment.find(({ key }) => key === field)?.value, workload);
       }
@@ -113,6 +119,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       endpoints: [...endpoints.values()].flat(),
       listeners: [...listeners.values()].map(({ id, host, port, origin }) => ({ id, host, port, origin })),
       log: run.logPath, buildGeneration, jobs: toObject(jobStates),
+      ...(seeds.size && { seeds: toObject(seeds) }),
       workloads: toObject(new Map([...live].map(([id, current]) =>
         [id, { generation: current.generation, ...(current.child ? { pid: current.child.pid } : { id: current.id }) }]))),
       evidence: { at: observedAt, validUntil: observedAt + evidenceLifetime, generation: run.generation, reason, step },
@@ -159,8 +166,9 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
     for (const { kind, id, logical } of run.resources()) {
       if (kind !== 'container' || log.full || privateLogs.has(logical)) continue;
       try {
-        const output = await run.inspectResource(kind, id, (expected) => engine.logs(id, expected));
-        if (!output) continue;
+        const raw = await run.inspectResource(kind, id, (expected) => engine.logs(id, expected));
+        if (!raw) continue;
+        const output = redact(raw);
         const last = logCursors.get(id);
         const overlap = last ? output.lastIndexOf(last) : -1;
         const added = overlap === -1 ? output : output.slice(overlap + last.length);
@@ -184,7 +192,8 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       SBX_RUN_ID: run.id, ...settings,
     };
     const capture = phase === 'certificateProvider' || phase === 'check' || privateLogs.has(workload.id) ? () => {} : log.append;
-    return processes.start(run, { executable: path, args: args.slice(1), cwd, env }, capture, optionSignal);
+    return processes.start(run, { executable: path, args: args.slice(1), cwd, env }, capture, optionSignal,
+      capture === log.append && passwords.length ? (append) => redactLogStream(append, passwords) : undefined);
   }
 
   async function retire(handle) {
@@ -213,18 +222,45 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
   async function runJob(workload, current, settings = {}) {
     const job = jobs.get(workload.id);
     let result;
-    if (workload.run === 'container') {
+    let failure;
+    if (job?.seed) {
+      const report = { seed: options.seed ?? job.seed.seed, tables: [] };
+      seeds.set(workload.id, report);
+      try {
+        const database = live.get(job.seed.database);
+        if (!database?.id) throw problem('RESOURCE_MISSING', workload.id);
+        await seedDatabase(job.seed, report, async (argv, command) => {
+          const result = await run.inspectResource('container', database.id, (expected, observed) => {
+            if (!observed.running) throw problem('WORKLOAD_EXITED', job.seed.database);
+            return engine.exec(database.id, expected, argv, command);
+          });
+          if (!result) throw problem('RESOURCE_MISSING', job.seed.database);
+          return result;
+        }, signal, job.timeoutMs);
+        result = { code: 0 };
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!(error instanceof RunError)) throw error;
+        failure = error;
+      } finally {
+        for (const table of report.tables) {
+          table.schema = redact(table.schema);
+          table.table = redact(table.table);
+          if (table.constraint) table.constraint = redact(table.constraint);
+        }
+      }
+    } else if (workload.run === 'container') {
       result = await waitContainer(workload, current);
     } else {
       const child = await startProcess(workload, 'native', values.argv(workload.argvData, workload), settings, signal);
       result = await waitCommand(child, timeout(job?.timeoutMs, 30_000), signal);
     }
-    const code = result?.code === 0 ? null : result ? 'JOB_FAILED' : 'JOB_TIMEOUT';
+    const code = failure?.code ?? (result?.code === 0 ? null : result ? 'JOB_FAILED' : 'JOB_TIMEOUT');
     jobStates.set(workload.id, {
       status: !code ? 'succeeded' : job?.onFailure === 'warn' ? 'warned' : 'failed',
       exitCode: result?.code, at: clock(), ...(code && { reason: code }),
     });
-    if (code && job?.onFailure !== 'warn') throw problem(code, workload.id, result?.code);
+    if (code && job?.onFailure !== 'warn') throw failure ?? problem(code, workload.id, result?.code);
     return !code;
   }
 
@@ -632,6 +668,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
 
   try {
     await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(tmp, { mode: 0o700 })]);
+    if (plan.identities?.length) await run.saveIdentities(values.identities);
     await launchListeners();
     await containers.prepare(order.filter(({ run }) => run === 'container'));
     const first = await signatures();
@@ -684,6 +721,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       await publish('failed', error.code ?? 'RUN_START_FAILED', error.step).catch(() => {});
       throw error;
     }
+    if (seeds.size && !lastSummary) await publish('starting', 'RUN_CANCELLED');
   } finally {
     cancel.abort();
     await Promise.all([stopChecks?.(), ...[...listeners.values()].map(({ close }) => close())]);

@@ -74,6 +74,21 @@ export async function compileJobs(config, plans, inputs, tree, profile, sources)
     const input = inputs.get(spec.enabledBy);
     if (spec.enabledBy && input?.type !== 'boolean') fail('INVALID_REFERENCE', 'A conditional job needs a declared boolean input.', at('enabledBy'));
     plan.stage = spec.stage;
+    let seed;
+    if (spec.seed) {
+      const location = at('seed', 'database');
+      const target = plans.get(spec.seed.database);
+      if (target?.run !== 'container' || target.role !== 'long-running') {
+        fail('INVALID_SEED_TARGET', 'A seed job needs a long-running container workload.', location);
+      }
+      const dependency = plan.dependencies.find(({ target: targetId }) => targetId === target.id);
+      if (dependency?.condition === 'completedSuccessfully') {
+        fail('INVALID_SEED_TARGET', 'The database container must keep running while the seed job executes.', location);
+      }
+      if (dependency) dependency.required = true;
+      else plan.dependencies.push({ target: target.id, condition: 'started', required: true, restart: false, location });
+      seed = { schemas: ['public'], seed: 1, rows: 10, tables: {}, ...spec.seed };
+    }
     const paths = {};
     for (const field of ['inputs', 'exclude', 'outputs']) {
       if (spec[field] === undefined) continue;
@@ -92,7 +107,7 @@ export async function compileJobs(config, plans, inputs, tree, profile, sources)
     const status = !active ? 'inactive' : input?.default === false ? 'skipped' : spec.enabledBy && input.default === undefined ? 'conditional' : 'planned';
     results.push({
       id, stage: spec.stage, status, enabledBy: spec.enabledBy, timeoutMs: spec.timeoutMs,
-      onFailure: spec.onFailure ?? 'fail', ...paths, consumers: spec.consumers,
+      onFailure: spec.onFailure ?? 'fail', ...paths, consumers: spec.consumers, seed,
     });
   }
   return results;
@@ -172,7 +187,7 @@ export function compileChecks(config, values) {
       id, ...spec, location: at(), references: caller.references,
       url: spec.url && managedUrl(values, spec.url, caller, at('url')),
       argv: values.argv(spec.argv, caller, (index) => at('argv', index)),
-      environment: Object.fromEntries(entries(spec.environment).map(([key, value]) => [key, values.compile(value, caller, at('environment', key))])),
+      environment: Object.fromEntries(entries(spec.environment).map(([key, value]) => [key, values.compile(value, caller, at('environment', key), { identityPassword: true })])),
     };
   });
 }

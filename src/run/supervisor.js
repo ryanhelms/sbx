@@ -83,6 +83,7 @@ function journalController(store, record, engine) {
       expiresAt: record.expiresAt,
       logPath: store.logPath(record.id),
       workPath: store.workPath(record.id),
+      saveIdentities: (identities) => store.saveIdentities(record.id, identities),
       stopRequested: () => store.stopRequested(record.id),
       update(status, summary) {
         return serialize(async () => {
@@ -222,6 +223,7 @@ export async function superviseRun(options, authority, {
           failure.issues = [issue('REMOVE_FAILED')];
         }
         failure.runId = record.id;
+        if (record.summary?.seeds) failure.seeds = record.summary.seeds;
         if (managed) failure.log = controller.run.logPath;
         throw failure;
       } finally {
@@ -256,6 +258,10 @@ async function reconcile(store, record, { engine, processes }, complete = 'stopp
   if (record.status === 'stopped') return { record, issues };
   record.status = 'stopping';
   await store.save(record);
+  if (record.managed) {
+    try { await store.removeIdentities(record.id); }
+    catch { issues.push(issue('REMOVE_FAILED')); }
+  }
 
   for (const item of record.processes.toReversed()) {
     if (item.state === 'removed') continue;

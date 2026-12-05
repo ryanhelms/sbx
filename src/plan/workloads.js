@@ -201,8 +201,11 @@ export async function classifyWorkload(workload, origin, config, defaults, tree,
     if (Object.hasOwn(base, field)) return at('workload', field, ...keys);
     return location;
   };
+  if (job?.seed && Object.keys(overlay).length) {
+    fail('INVALID_RUNNER_FIELD', 'Configure the seed job in the jobs block.', at());
+  }
   const defaultRun = defaults === 'compose-local' && origin === 'compose' ? 'container' : undefined;
-  const run = overlay.run ?? (job ? 'native' : defaultRun);
+  const run = overlay.run ?? (job?.seed ? 'seed' : job ? 'native' : defaultRun);
   const result = {
     id, role, run, location,
     rule: overlay.run ? { priority: 'exact', location: at('run') }
@@ -212,6 +215,7 @@ export async function classifyWorkload(workload, origin, config, defaults, tree,
     reason: overlay.reason, replacement: overlay.replacement,
     locations: from, origin,
   };
+  if (run === 'seed') return { ...result, outputs: {} };
   if (!run) return result;
   const fields = run === 'native' ? containerOnly : run === 'container' ? nativeOnly : runtimeFields;
   for (const field of fields) {

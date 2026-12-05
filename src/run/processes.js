@@ -50,7 +50,7 @@ export function processAdapter() {
         await rm(receiptPath(directory, handle.identity.start), { force: true }).catch(() => {});
       }
     },
-    async start(run, config, log, signal) {
+    async start(run, config, log, signal, filter) {
       signal.throwIfAborted();
       const child = fork(monitor, [], {
         detached: true, env: {}, execArgv: [], stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -69,7 +69,11 @@ export function processAdapter() {
           resolve();
         });
       });
-      for (const stream of [child.stdout, child.stderr]) stream.on('data', log);
+      for (const stream of [child.stdout, child.stderr]) {
+        const capture = filter ? filter(log) : log;
+        stream.on('data', capture);
+        if (capture.flush) stream.once('end', capture.flush);
+      }
       child.on('error', () => started.resolve(false));
       child.on('message', ({ pid, guard, ...result }) => {
         if (pid) {

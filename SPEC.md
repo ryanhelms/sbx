@@ -27,7 +27,8 @@ Publish JSON Schema for `sandbox.yaml`. The root has `apiVersion: sandbox/v1alph
 | `services.<id>` | `run` specifies the disposition. `argv`, `cwd`, `image`, `build`, `endpoint`, `needs`, `replaceNeeds`, `storage`, `probe` and `watch` override or add runtime behavior. `exclude` requires `reason`. For `fake`, set `replacement` to a declared runnable service. Runtime-specific fields are checked for that runner. An `addEnv` map declares sandbox-only bindings and errors if it collides with a source key. `outputs` declares typed values derived from effective env, assigned endpoints or fixture exports. |
 | `environment` | List of rules with a known `services` selector and maps or key lists for `keep`, `bind`, `generate` and `drop`. `keep` optionally permits a restricted literal default form. `generate` names a run-scoped key ID, byte count and encoding. Consumers of the same ID share the value. `bind` may use run endpoint and resource outputs, selected inputs and literal fixtures. |
 | `profiles` | Name, source profile selection, explicit additional/omitted workload IDs and named route targets. Classification covers all, including currently disabled workloads. |
-| `inputs` and `jobs` | Inputs have typed defaults, finite values or confined file paths. Jobs use argv and declared env, with `build`, `beforeReady` or `afterReady` stage, dependencies, timeout, and fail/warn policy. Build jobs declare input paths, excluded paths, outputs and consumers. A conditional job declares the boolean input that enables it. A skipped conditional job satisfies dependencies and reports the skip. A scheduled job reaches success before its dependency is satisfied. |
+| `inputs` and `jobs` | Inputs have typed defaults, finite values or confined file paths. Jobs use argv and declared env or a Postgres seed specification, with `build`, `beforeReady` or `afterReady` stage, dependencies, timeout, and fail/warn policy. Build jobs declare input paths, excluded paths, outputs and consumers. A conditional job declares the boolean input that enables it. A skipped conditional job satisfies dependencies and reports the skip. A scheduled job reaches success before its dependency is satisfied. |
+| `identities` | Test identities by ID. References expose a stable username and an `example.test` email. The password is independently generated for each run and can be bound in workload and check environments. |
 | `instance` and `routes` | TTL, optional expiry when the root vanishes, local listeners and routes. Each listener has loopback bind, assigned port, optional local host label and TLS mode. HTTPS accepts certificate/key files and a CA or an approved certificate-provider argv with a declared output schema. Each route declares listener, match (`exact` or segment `prefix`), target service, optional prefix strip and WebSocket support. Allow a local reject response. Choose exact before prefix and longest prefix first. Equal precedence conflicts fail. |
 | `checks` | Named HTTP assertions or bounded argv checks with approved context. Report assertions and meaningful failures separately from readiness. Declare authenticated or mutating checks explicitly. |
 
@@ -49,6 +50,69 @@ services:
     image: redis:alpine
 ```
 
+## Seed an empty Postgres database
+
+A job declares exactly one of `argv` or `seed`. Seed jobs run in `beforeReady`
+or `afterReady`, with job dependencies, `enabledBy`, `timeoutMs`, and
+`onFailure`. Order the seed after the app's migration job and place any app
+seed job before or after it as appropriate. A seed job requires its database
+workload to be a long-running container in the selected run. The plan and
+trust review include the seed job's settings. `up --seed <number>` overrides
+the stored seed number for this run without changing the approval.
+
+The runner uses the owned container's `psql` through the local engine. It
+verifies the container's exact journaled ID and ownership marks. The client
+starts with a clean environment and connects to the Unix socket at
+`/var/run/postgresql` on the standard Postgres port. Only literal database
+and role names are accepted. Password authentication and configurable
+connection strings, hosts, ports, and sockets are outside this contract.
+An existing source database is outside the contract.
+
+The runner reads the database catalog after migration and passes its schema
+model to a deterministic, engine-independent row generator. The default
+schema is `public`, the default seed number is 1, and the default count is
+10 rows per table. Per-table overrides can skip a table with a reason, leave
+it to the app, or supply a row count. An override must match one table in the
+selected schemas. Tables with rows are left alone. Referencing tables can
+use the keys already present, including keys assigned by database defaults.
+Foreign tables and partitions that would route into foreign tables are
+ineligible.
+
+Rows follow foreign key order with sorted ties. Supported columns include
+standard scalar types, length and precision modifiers, enums, and domains
+over supported types. The generator handles ordinary primary keys, unique
+constraints and column indexes, including composite keys, and foreign keys
+including composite and self references. The database supplies identity,
+serial, generated, and other defaulted values where applicable. Database
+defaults, database-generated values, existing rows and app-owned rows
+have their own sources of variation. Same-seed repeatability applies to
+the generator's values with the same schema, options and available keys.
+
+Each table is inserted atomically, with `search_path` set to the table's
+schema and then `public` for the insert and its deferred checks, so the app's
+triggers can use unqualified names. Generated numbers are positive. A job
+that finds no table in the selected schemas fails with `SEED_NO_TABLES`.
+The job's deadline is 120 seconds unless `timeoutMs` sets another, up to 600
+seconds. The database enforces arbitrary CHECK
+and exclusion constraints, expression and partial unique indexes, and
+references in required foreign key cycles. The generator does not solve
+those constraints. A failure under a default row count is reported and the
+job proceeds. A table with an explicit row count that cannot be filled
+fails the job, subject to its failure policy. The run record and `up`
+result include the seed number and per-table `seeded`, `skipped` or `app`
+outcome. The report includes an inserted count or a stable reason and,
+when returned by Postgres, the SQLSTATE and constraint name. It never
+contains row values. The job bounds row counts, catalog and statement size,
+and execution time.
+
+An `identities` entry has the shape `<id>: {}`. Identity references are
+typed strings. Usernames equal their IDs and email addresses use
+`example.test`. Passwords come from the system's secure random source for
+each run. `logins [ID]` is the only command that exposes them. The tool
+holds them in the run's private store, withholds them from diagnostics, and
+removes them during cleanup. An application seed job stores the login using
+the application's own password handling.
+
 ## CLI and state
 
 All lifecycle commands accept `--tree` for workspace scoping. Once a run exists, prefer its opaque ID. An ambiguous name requires an ID. `ls` can explicitly list the user's store. Each response has a versioned JSON form for automation. Send progress to stderr in JSON mode. Exit 0 on successful results, 1 on an operational/check failure, and 2 on invalid input, configuration or missing approval. Include a stable error code and source location where applicable.
@@ -59,6 +123,7 @@ All lifecycle commands accept `--tree` for workspace scoping. Once a run exists,
 | `validate`, `plan --explain` | Compile without running code. `--config` selects a caller-provided, data-only overlay. Show the full inventory, profile, dispositions, replaced fields and runtime capability requests. Redact secrets and opaque input values by default. |
 | `trust review`, `trust enroll`, `trust revoke` | Review the canonical plan; install or revoke machine-managed grants through the operator interface. A checkout cannot supply its own trusted policy. |
 | `up` | Recompile, verify grants, allocate, start and wait for required probes. Return the run ID, revision when available, listener origins and status. On failure return the run ID if allocated, the failed step and log location. |
+| `logins [ID]` | Read test identities for one run in the operator's private store and selected tree. An ID is required if several runs match. Cleanup removes the identity file. |
 | `ls`, `check`, `logs` | Report fresh status or explicit unknown. Run declared assertions against the chosen run. Read bounded, private logs. |
 | `down`, `gc` | Drain one owned run. GC previews expired or definitively dead owned runs; `--apply` executes the listed reconciliation after rechecking ownership. An invalid edited manifest cannot block authorized cleanup. |
 

@@ -148,10 +148,33 @@ export async function openRunStore(input, { initialize = false, create = false, 
     return join(path, id);
   };
 
+  async function identitiesPath(id) {
+    const work = base(id) + '.work';
+    const info = await lstat(work);
+    if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700) {
+      throw invalidRecord();
+    }
+    return join(work, 'identities.json');
+  }
+
   return {
     id: storeId,
     logPath: (id) => base(id) + '.log',
     workPath: (id) => base(id) + '.work',
+    async saveIdentities(id, identities) {
+      const target = await identitiesPath(id);
+      return atomicJSON(dirname(target), target, identities, true);
+    },
+    async readIdentities(id) {
+      return readJSON(await identitiesPath(id));
+    },
+    async removeIdentities(id) {
+      try {
+        await rm(await identitiesPath(id), { force: true });
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    },
     async stopRequested(id) {
       try {
         await inspectPrivateFile(base(id) + '.stop');

@@ -173,7 +173,7 @@ export function classifyEnvironment(inventory, plans, config, rules, defaults, i
       const { action, value, ...ruleSource } = rule;
       const decision = { key, action, location, origin, rule: ruleSource };
       if (action === 'keep') decision.value = keptValue(row, rule, workload.origin === 'compose');
-      if (action === 'bind') decision.value = values.compile(value, workload, rule.location);
+      if (action === 'bind') decision.value = values.compile(value, workload, rule.location, { identityPassword: true });
       if (action === 'generate') decision.value = generation(value, rule.location);
       workload.environment.push(decision);
     }
@@ -181,7 +181,7 @@ export function classifyEnvironment(inventory, plans, config, rules, defaults, i
       const location = at('addEnv', key);
       workload.environment.push({
         key, action: 'bind', location, origin: { kind: 'overlay' }, rule: { priority: 'exact', location },
-        value: values.compile(value, workload, location),
+        value: values.compile(value, workload, location, { identityPassword: true }),
       });
       known.add(key);
     }
