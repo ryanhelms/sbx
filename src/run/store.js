@@ -1,0 +1,199 @@
+import { randomUUID } from 'node:crypto';
+import { link, lstat, open, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { isAbsolute, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { DiscoveryError } from '../errors.js';
+import { isWithin, readText } from '../files.js';
+import { ownedDirectory, sameIdentity } from '../trust/identity.js';
+import { RunError } from './errors.js';
+
+export const runVersion = 1;
+export const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+export const kinds = ['network', 'volume', 'container'];
+export const states = ['starting', 'ready', 'degraded', 'unknown', 'stopping', 'stopped', 'failed'];
+export const validId = (id) => typeof id === 'string' && uuidPattern.test(id);
+
+const stem = 'workbench-run';
+export const objectName = (run, resource) => `${stem}-${run.id}-${resource.token}`;
+export const marks = (run, resource) => ({
+  'io.sandbox.store': run.storeId,
+  'io.sandbox.run': run.id,
+  'io.sandbox.generation': run.generation,
+  'io.sandbox.object': resource.token,
+});
+
+const maxBytes = 1024 * 1024;
+const invalidRecord = () => new RunError('RUN_RECORD_INVALID', 'The run journal is invalid or belongs to another store.');
+const invalidStore = () => new DiscoveryError('RUN_STORE', 'Use an operator-owned run directory with mode 0700 outside the checkout and grant store.');
+
+async function inspectPrivateFile(path, maxLinks = 1) {
+  const info = await lstat(path);
+  if (!info.isFile() || info.nlink > maxLinks || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o600) {
+    throw invalidRecord();
+  }
+}
+
+async function readJSON(path, maxLinks) {
+  try {
+    await inspectPrivateFile(path, maxLinks);
+    return JSON.parse(await readText(path, maxBytes));
+  } catch (error) {
+    if (error instanceof SyntaxError || ['ELOOP', 'FILE_LIMIT', 'INVALID_FILE'].includes(error.code)) throw invalidRecord();
+    throw error;
+  }
+}
+
+async function atomicJSON(directory, target, value, exclusive = false) {
+  const data = JSON.stringify(value, null, 2) + '\n';
+  if (Buffer.byteLength(data) > maxBytes) throw new RunError('RUN_RECORD_LIMIT', 'The run journal exceeds its size limit.');
+  const pending = join(directory, `.pending-${randomUUID()}`);
+  const file = await open(pending, 'wx', 0o600);
+  try {
+    try {
+      await file.chmod(0o600);
+      await file.writeFile(data);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    if (exclusive) {
+      await link(pending, target);
+      await rm(pending);
+    } else {
+      await rename(pending, target);
+    }
+    const parent = await open(directory, 'r');
+    try {
+      await parent.sync();
+    } finally {
+      await parent.close();
+    }
+  } finally {
+    await rm(pending, { force: true });
+  }
+}
+
+export function isProcessIdentity(value) {
+  return Number.isSafeInteger(value?.pid) && value.pid > 0 &&
+    typeof value.start === 'string' && value.start.length > 0 && value.start.length <= 512;
+}
+
+function validResource(run, resource) {
+  return resource && kinds.includes(resource.kind) && validId(resource.token) &&
+    resource.name === objectName(run, resource) && typeof resource.logical === 'string' &&
+    ['intent', 'recorded', 'removed'].includes(resource.state) &&
+    (resource.state === 'intent' ? resource.id === undefined : typeof resource.id === 'string' && resource.id.length > 0) &&
+    (resource.stamp === undefined || typeof resource.stamp === 'string');
+}
+
+function checkRecord(run, id, storeId) {
+  if (run?.version !== runVersion || run.id !== id || run.storeId !== storeId ||
+      !validId(run.generation) || typeof run.tree !== 'string' || !isAbsolute(run.tree) ||
+      !states.includes(run.status) || !Number.isFinite(run.createdAt) ||
+      (run.expiresAt !== null && !Number.isFinite(run.expiresAt)) ||
+      (run.expireWhenTreeVanishes !== undefined && typeof run.expireWhenTreeVanishes !== 'boolean') ||
+      (run.engine !== null && (typeof run.engine !== 'string' || !run.engine)) ||
+      !Array.isArray(run.resources) || !run.resources.every((resource) => validResource(run, resource)) ||
+      (run.resources.length > 0 && run.engine === null) ||
+      !Array.isArray(run.processes) || !run.processes.every((item) => isProcessIdentity(item) &&
+        ['recorded', 'removed'].includes(item.state))) {
+    throw invalidRecord();
+  }
+  return run;
+}
+
+export async function openRunStore(input, { initialize = false, roots = [] } = {}) {
+  if (typeof input !== 'string' || !isAbsolute(input)) throw invalidStore();
+  const directory = await ownedDirectory(input, 'RUN_STORE');
+  const path = directory.path;
+  const info = await lstat(input);
+  if (!info.isDirectory() || (info.mode & 0o777) !== 0o700 ||
+      roots.some((root) => isWithin(root, path) || isWithin(root, resolve(input)))) throw invalidStore();
+  const marker = join(path, '.store.json');
+
+  let metadata;
+  try {
+    try {
+      // Initializers publish the marker with link(2), briefly leaving a second link.
+      metadata = await readJSON(marker, 2);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      if (initialize) {
+        try {
+          await atomicJSON(path, marker, { version: runVersion, id: randomUUID(), directory }, true);
+        } catch (createError) {
+          if (createError.code !== 'EEXIST') throw createError;
+        }
+        metadata = await readJSON(marker, 2);
+      }
+    }
+  } catch (error) {
+    if (error.code === 'RUN_RECORD_INVALID') throw invalidStore();
+    throw error;
+  }
+  if (metadata !== undefined && (metadata?.version !== runVersion || !validId(metadata.id) ||
+      !sameIdentity(metadata.directory, directory))) throw invalidStore();
+  const storeId = metadata?.id;
+  const base = (id) => {
+    if (!validId(id)) throw new DiscoveryError('INVALID_RUN_ID', 'Provide an opaque run ID.');
+    return join(path, id);
+  };
+
+  return {
+    id: storeId,
+    async ids() {
+      const entries = await readdir(path);
+      const ids = entries.filter((name) => name.endsWith('.json') && validId(name.slice(0, -5)))
+        .map((name) => name.slice(0, -5)).sort();
+      if (!storeId && ids.length) throw invalidRecord();
+      return ids;
+    },
+    async read(id) {
+      const target = base(id) + '.json';
+      try {
+        return checkRecord(await readJSON(target), id, storeId);
+      } catch (error) {
+        if (error.code === 'ENOENT') throw new DiscoveryError('RUN_NOT_FOUND', 'No run with that ID exists in this store.');
+        throw error;
+      }
+    },
+    save(run) {
+      return atomicJSON(path, base(run.id) + '.json', checkRecord(run, run.id, storeId));
+    },
+    async lock(id, effect, create = false) {
+      const lockPath = base(id) + '.lock';
+      if (create) {
+        const f = await open(lockPath, 'wx', 0o600);
+        try {
+          await f.chmod(0o600);
+        } finally {
+          await f.close();
+        }
+      }
+      await inspectPrivateFile(lockPath);
+      // A transaction holds the OS lock across awaits. The OS releases it when the process dies.
+      const db = new DatabaseSync(lockPath);
+      try {
+        try {
+          db.exec('BEGIN IMMEDIATE');
+        } catch (error) {
+          if (error.errcode === 5 || error.errcode === 6) throw new RunError('RUN_BUSY', 'The run is being changed.');
+          throw error;
+        }
+        return await effect();
+      } finally {
+        db.close();
+      }
+    },
+  };
+}
+
+export async function scopedTree(tree) {
+  const path = resolve(tree ?? process.cwd());
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return path;
+    throw error;
+  }
+}
