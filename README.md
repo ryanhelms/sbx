@@ -1,8 +1,8 @@
 # sbx
 
 Compile a plan for a disposable development instance from a directory’s runtime
-files. The alpha can discover, validate, explain, and approve plans and reconcile
-journaled runs. The name is provisional,
+files. The alpha can discover, validate, explain, approve, run and reconcile
+journaled instances. The name is provisional,
 the npm package is private, and a license has yet to be chosen.
 ([#8](https://github.com/ryanhelms/sbx/issues/8))
 
@@ -146,12 +146,24 @@ lifetime and resource identities before starting workloads. Each mutation locks
 one run. The journal survives process exit and retains a record of successful
 cleanup. Once a run has been allocated, use its opaque ID for teardown.
 
+Run `up` in the foreground. It prints a versioned JSON result after startup,
+with the run ID, revision, status, workload endpoints and log path, then keeps
+supervising the run. Use a second terminal to read status and logs or request
+shutdown. Ctrl-C, an elapsed TTL, or an enabled tree-disappearance policy also
+drains the run.
+
 ```sh
+sbx up --tree "$checkout" --run-store "$run_store" --grant-store "$grant_dir"
+sbx ls --tree "$checkout" --run-store "$run_store"
+sbx logs "$run_id" --tree "$checkout" --run-store "$run_store"
 sbx down "$run_id" --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
 sbx gc --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
 sbx gc --apply --tree "$checkout" --run-store "$run_store" --docker-socket "$socket"
 ```
 
+`ls --all` lists the selected store. Status becomes `unknown` when the latest
+readiness evidence expires. Logs capture bounded native output and recent
+container output when the engine logging driver supports reading it.
 `down` and `gc` read the journal directly, so they also work after an overlay
 edit or grant revocation. Use the recorded canonical tree path if the tree has
 vanished. GC previews eligible runs by default and rechecks eligibility under
@@ -164,12 +176,40 @@ an opaque key and verifies the returned key, creation time and ownership labels
 before removal. Docker exposes inspection and deletion as separate operations.
 [Docker Engine API](https://docs.docker.com/reference/api/engine/version/v1.48/)
 
-The task 4 supervisor interface starts preloaded Linux images over an
-explicitly accepted local Unix socket. It supports a run-owned bridge, named
-volumes, and engine-assigned publications on `127.0.0.1`. The CLI currently
-exposes cleanup. The `up` command, native processes, jobs, probes, and live
-TTL enforcement belong to the next stage.
+For container workloads, pass the local Docker Unix socket to `up` and cleanup.
+The runtime uses preloaded Linux images, a run-owned bridge, named volumes and
+engine-assigned publications on `127.0.0.1`. Compose healthchecks use an explicit
+`CMD` argv list. Container image builds and pulls are unavailable here.
 [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/)
+
+Native workloads on macOS and Linux get a private home and temporary directory,
+declared environment values, and approved executable paths. Run native programs
+in the foreground so their descendants stay in the supervised process group.
+Native TCP endpoints use automatic ports and receive `SBX_HOST`,
+`SBX_PORT` and a per-launch `SBX_WORKLOAD_TOKEN`. Return that token in the
+`X-Sbx-Workload-Token` response header for an HTTP readiness probe. For TCP
+readiness, send the token followed by a newline at connection start. Exit 98
+after a bind collision to request a retry with a fresh port. The readiness token
+identifies the launched workload. Application authentication is separate.
+
+Jobs run in dependency order across `build`, `beforeReady` and `afterReady`.
+A skipped conditional job satisfies dependencies. A warned failure appears in
+status and blocks workloads that require that job. Build jobs and native watch
+paths use debounced polling. Put staged build outputs under `SBX_BUILD_STAGE`
+at their declared checkout-relative paths. The supervisor publishes staged
+outputs after a successful build with stable inputs, then restarts native
+consumers. In-place tools also work. The supervisor serializes builds for a
+checkout within the same temporary directory, marks their evidence degraded
+while they run, and restores declared outputs after a failed build.
+
+**Declare only generated paths as outputs.** Publishing and restoring replace
+each output as a whole, including anything saved into it during a build. An
+output that contains a build input or directory, a watched path, the overlay, a
+Compose file or an env file is refused. Other hand-written files are not
+detected. An abrupt
+interruption can leave partial in-place outputs. Cleanup reports the private
+backup path when recovery is pending. A changed plan takes effect on a new
+run.
 
 `npm test` skips Docker by default. To run the integration test with
 `busybox:1.37` already loaded locally, use Docker Engine 28+ or Docker Desktop

@@ -1,0 +1,65 @@
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { DiscoveryError } from '../errors.js';
+import { RunError } from './errors.js';
+
+export function unsupported(message, location) {
+  throw new DiscoveryError('RUN_UNSUPPORTED', message, location);
+}
+
+export function references(data) {
+  if (data?.kind === 'reference') return [data];
+  return data?.kind === 'template' ? data.parts.filter((part) => typeof part !== 'string') : [];
+}
+
+export function runtimeValues(plan, workloads, endpoints) {
+  const generated = new Map();
+  const string = (setting, location) => {
+    if (String(setting).includes('\0')) unsupported('Runtime values cannot contain a NUL byte.', location);
+    return String(setting);
+  };
+  function value(data, caller, location) {
+    if (data.kind === 'literal') return data.value;
+    if (data.kind === 'generated') {
+      if (!generated.has(data.id)) generated.set(data.id, randomBytes(data.bytes).toString(data.encoding));
+      return generated.get(data.id);
+    }
+    if (data.kind === 'template') {
+      return data.parts.map((part) => typeof part === 'string' ? part : reference(part, caller, location)).join('');
+    }
+    return reference(data, caller, location);
+  }
+  function reference(data, caller, location) {
+    const workload = workloads.get(data.target);
+    if (data.phase === 'input') {
+      const input = plan.inputs[data.field];
+      return input.type === 'file' ? join(plan.inventory.tree.root, input.default) : input.default;
+    }
+    if (data.phase === 'output') {
+      const output = workload.outputValues[data.field];
+      return value(output.value, workload, output.location);
+    }
+    if (data.phase === 'environment') {
+      const row = caller.environment.find(({ key }) => key === data.field);
+      return value(row.value, caller, row.location);
+    }
+    if (data.phase === 'containerEndpoint') {
+      if (data.field === 'host') return workload.id;
+      const [port] = data.field === 'origin' ? workload.ports.filter(({ protocol }) => protocol === 'tcp') : workload.ports;
+      if (data.field === 'port') return port.target;
+      if (data.field === 'origin') return `${port.appProtocol}://${workload.id}:${port.target}`;
+    }
+    if (data.phase === 'hostEndpoint') {
+      const choices = endpoints.get(data.target) ?? [];
+      const [endpoint] = data.field === 'origin' ? choices.filter(({ origin }) => origin) : choices;
+      if (endpoint) return data.field === 'hostPort' ? endpoint.port : endpoint[data.field];
+    }
+    throw new RunError('RESOURCE_MISSING', 'A required run value is unavailable.', { location });
+  }
+  return {
+    value,
+    argv: (argv, workload) => argv?.map((arg) => string(value(arg, workload, workload.location), workload.location)),
+    environment: (workload) => Object.fromEntries(workload.environment.filter(({ action }) => action !== 'drop')
+      .map(({ key, value: data, location }) => [key, string(value(data, workload, location), location)])),
+  };
+}

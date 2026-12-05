@@ -91,6 +91,7 @@ function checkRecord(run, id, storeId) {
       !validId(run.generation) || typeof run.tree !== 'string' || !isAbsolute(run.tree) ||
       !states.includes(run.status) || !Number.isFinite(run.createdAt) ||
       (run.expiresAt !== null && !Number.isFinite(run.expiresAt)) ||
+      (run.managed !== undefined && typeof run.managed !== 'boolean') ||
       (run.expireWhenTreeVanishes !== undefined && typeof run.expireWhenTreeVanishes !== 'boolean') ||
       (run.engine !== null && (typeof run.engine !== 'string' || !run.engine)) ||
       !Array.isArray(run.resources) || !run.resources.every((resource) => validResource(run, resource)) ||
@@ -141,6 +142,29 @@ export async function openRunStore(input, { initialize = false, roots = [] } = {
 
   return {
     id: storeId,
+    logPath: (id) => base(id) + '.log',
+    workPath: (id) => base(id) + '.work',
+    async stopRequested(id) {
+      try {
+        await inspectPrivateFile(base(id) + '.stop');
+        return true;
+      } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }
+    },
+    async requestStop(id) {
+      const file = await open(base(id) + '.stop', 'wx', 0o600).catch((error) => {
+        if (error.code !== 'EEXIST') throw error;
+      });
+      if (file) {
+        try {
+          await file.chmod(0o600);
+        } finally {
+          await file.close();
+        }
+      }
+    },
     async ids() {
       const entries = await readdir(path);
       const ids = entries.filter((name) => name.endsWith('.json') && validId(name.slice(0, -5)))
