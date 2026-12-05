@@ -1,0 +1,40 @@
+x-common-env: &common-env
+  SAMPLE_RATE: 4
+  OPTIONAL_LABEL:
+  CHANNEL: inherited
+x-secondary-env: &secondary-env
+  CHANNEL: secondary
+  PASSIVE: true
+services:
+  collector:
+    build: .
+    command: [collect, samples]
+    ports:
+      - { target: 7310, published: '7311', app_protocol: http }
+      - '127.0.0.1:7312:7313/udp'
+    environment:
+      <<: [*common-env, *secondary-env]
+      CHANNEL: primary
+      TARGET: '${COLLECTOR_TARGET:-archive}'
+    depends_on:
+      archive:
+        condition: service_healthy
+        required: false
+  archive:
+    image: example.invalid/telemetry/archive:1
+    volumes: [samples:/var/archive:ro]
+    healthcheck:
+      test: [CMD, archive-status]
+      interval: 2s
+  replay:
+    image: 'example.invalid/telemetry/replay:${REPLAY_TAG}'
+    profiles: [replay]
+    environment:
+      - EMPTY=
+      - MISSING
+      - MATCH=key=value
+      - EXPR=$REPLAY_LABEL
+      - ESCAPED=$$REPLAY_LABEL
+    depends_on: [archive]
+volumes:
+  samples:
