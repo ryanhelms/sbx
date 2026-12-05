@@ -1,4 +1,6 @@
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { commandName } from '../branding.js';
 import { compilePlan } from '../plan/compiler.js';
 import { readTree } from '../tree.js';
 import { requireCapabilities, resolveCapabilities, summarizeCapabilities } from './capabilities.js';
@@ -6,9 +8,11 @@ import {
   deny, digest, executableIdentity, identifyCheckout, outsideCheckouts, ownedDirectory, resolveExecutableDirectory,
   sameIdentity, verifyLocation,
 } from './identity.js';
+import { packageHash } from './package.js';
 import { openStore, readGrant, removeGrant, saveGrant } from './store.js';
 
 const version = 1;
+const entry = fileURLToPath(new URL(`../../bin/${commandName}.js`, import.meta.url));
 
 function checkoutRoots(tree, family, linkedRoots = []) {
   return [tree.root, family.root.path, family.common?.path, ...linkedRoots.map(({ path }) => path)].filter(Boolean);
@@ -28,7 +32,13 @@ async function getLauncher(authority, roots) {
   const launcher = await executableIdentity(authority.launcher, 'TRUST_LAUNCHER', (path) => {
     outsideCheckouts(path, roots, 'TRUST_LAUNCHER');
   });
-  return { ...launcher, node: { path: process.execPath, version: process.version } };
+  if (launcher.path !== entry) deny('TRUST_LAUNCHER', 'Use the entry point from the trusted launcher package.');
+  const root = dirname(dirname(launcher.path));
+  outsideCheckouts(root, roots, 'TRUST_LAUNCHER');
+  const node = await executableIdentity(process.execPath, 'TRUST_LAUNCHER', (path) => {
+    outsideCheckouts(path, roots, 'TRUST_LAUNCHER');
+  });
+  return { ...launcher, packageSha256: await packageHash(root), node: { ...node, version: process.version } };
 }
 
 async function verifyStore(authority, roots, store) {
@@ -108,14 +118,14 @@ async function preflight(options, authority) {
   const roots = checkoutRoots(tree, family, policy.linkedRoots);
   outsideCheckouts(store.path, roots, 'TRUST_STORE');
 
+  const launcher = await getLauncher(authority, roots);
+  if (!sameIdentity(launcher, policy.launcher)) deny('TRUST_LAUNCHER', 'The launcher differs from the approved launcher.');
   const plan = await compilePlan(options);
   if (plan.inventory.tree.root !== tree.root || plan.inventory.tree.git?.gitDir !== tree.git?.gitDir) {
     deny('TRUST_CHECKOUT', 'The checkout changed during compilation.');
   }
   const rows = await resolveCapabilities(plan, policy.executableDirs, roots);
   requireCapabilities(rows, policy.capabilities);
-  const launcher = await getLauncher(authority, roots);
-  if (!sameIdentity(launcher, policy.launcher)) deny('TRUST_LAUNCHER', 'The launcher differs from the approved launcher.');
   await verifyCheckout(options.tree, initial, policy.linkedRoots);
   await verifyStore(authority, roots, store);
   if ((await readGrant(store, family)).grantId !== grantId) deny('TRUST_POLICY_CHANGED', 'The grant changed during preflight.');

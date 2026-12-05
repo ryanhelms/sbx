@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DiscoveryError } from '../errors.js';
 import { withApprovedPlan } from '../trust/index.js';
 import { RunError } from './errors.js';
-import { isProcessIdentity, kinds, marks, objectName, openRunStore, runVersion, scopedTree } from './store.js';
+import { isProcessIdentity, kinds, marks, objectName, openRunStore, runVersion, scopedTree, selectRun } from './store.js';
 import { launchContainers } from './containers.js';
 import { openRunLog } from './logs.js';
 
@@ -179,14 +179,14 @@ function journalController(store, record, engine) {
 }
 
 export async function superviseRun(options, authority, {
-  store: path, engine, processes, clock = Date.now, managed = false, preflight,
+  store: path, engine, processes, clock = Date.now, managed = false, preflight, createStore = false,
 }, effect) {
   return withApprovedPlan(options, authority, async ({ plan, executables }) => {
     const prepared = await preflight?.(plan, executables);
     const { root: tree, git } = plan.inventory.tree;
     const grantStore = await realpath(authority.grantStore);
     const store = await openRunStore(path, {
-      initialize: true, roots: [tree, git?.commonDir, grantStore].filter(Boolean),
+      initialize: true, create: createStore, roots: [tree, git?.commonDir, grantStore].filter(Boolean),
     });
     const createdAt = clock();
     const { ttlSeconds, expireWhenTreeVanishes } = plan.instance;
@@ -311,11 +311,11 @@ async function reconcile(store, record, { engine, processes }, complete = 'stopp
   return { record, issues };
 }
 
-export async function downRun({ store: path, tree: input, id, engine, processes }) {
+export async function downRun({ store: path, tree: input, id: requested, engine, processes }) {
   const tree = await scopedTree(input);
   const store = await openRunStore(path, { roots: [tree] });
-  const record = await store.read(id);
-  if (record.tree !== tree) throw new DiscoveryError('RUN_TREE_MISMATCH', 'The run belongs to a different tree.');
+  const record = await selectRun(store, tree, requested);
+  const { id } = record;
   const drain = () => store.lock(id, async () => reconcile(store, await store.read(id), { engine, processes }));
   try {
     return await drain();
