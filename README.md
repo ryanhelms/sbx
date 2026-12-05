@@ -1,7 +1,7 @@
 # sbx
 
 Compile a plan for a disposable development instance from a directory’s runtime
-files. The alpha can discover, validate, and explain plans. The name is provisional,
+files. The alpha can discover, validate, explain, and approve plans. The name is provisional,
 the npm package is private, and a license has yet to be chosen.
 ([#8](https://github.com/ryanhelms/sbx/issues/8))
 
@@ -82,3 +82,56 @@ missing values, then bind, generate, or drop each effective row. Inline Compose
 environment entries take precedence. Use `{replace: true}` to discard the
 file’s contributions and supply any sandbox-only bindings through `addEnv`.
 The compiler does not open these files, dotenv files, or shell environments.
+
+## Approving a checkout family
+
+Use an operator-controlled installation of `sbx` and an absolute grant directory
+owned by your account with mode 0700. Place both outside the primary checkout
+and any linked-worktree roots you approve. The grant directory holds private
+machine policy.
+
+```sh
+mkdir -m 700 "$grant_dir"
+sbx trust review --tree "$checkout" --grant-store "$grant_dir" \
+  --linked-root "$worktree_parent" --exec-dir "$tool_bin"
+sbx trust enroll --tree "$checkout" --grant-store "$grant_dir" \
+  --linked-root "$worktree_parent" --exec-dir "$tool_bin"
+sbx trust check --tree "$checkout" --grant-store "$grant_dir" --json
+sbx trust revoke --tree "$checkout" --grant-store "$grant_dir"
+```
+
+Inspect the capability summary and the selected manifest and profile before
+entering the review ID at the enrollment prompt. Enrollment recompiles the plan
+and requires the current review ID. Repeating enrollment replaces the grant for
+that family with the newly reviewed scope. Revocation asks for confirmation and
+works even if the manifest has become invalid.
+
+Omit `--linked-root` for a plain directory or a Git enrollment limited to the
+primary checkout. Repeat it to allow multiple roots. A linked worktree must be
+registered in the same Git common directory and land under one of those roots,
+including worktrees created after enrollment. A plain-directory grant covers its
+canonical directory identity.
+
+`--exec-dir` identifies trusted directories to search for host executables,
+in the order supplied. Supply it for native services, jobs, host argv probes
+and checks, or certificate providers. Pass checkout scripts as arguments to a
+pinned host interpreter. The grant pins the resolved executable path, file
+identity, and SHA-256. It also records the launcher identity and the Node path
+and version. Routine edits to checkout files can use the existing grant.
+Changes to reviewed capabilities such as images, mounts, command arguments,
+typed input values, or writable paths require review when they leave its scope.
+Image scope uses exact reference strings. Use a digest reference when approval
+must select immutable image content.
+
+In CI, trusted setup supplies the installation and grant directory outside the
+tested checkout. Run `trust check` without a terminal for versioned JSON and a
+stable denial code on stderr. Success exits 0 and an approval denial exits 2.
+Grants are tied to the machine’s store and checkout identities, so provision
+them where the checks will run. `trust check` performs preflight only. The
+execution layer must check again immediately before effects.
+
+Native code runs with the current user's authority. Code or an agent with
+unrestricted access under that user can bypass approval by modifying the
+installation or policy or invoking tooling directly. Enforcing approval
+against hostile code requires a separate principal or VM that controls the
+launcher, policy, and engine.
