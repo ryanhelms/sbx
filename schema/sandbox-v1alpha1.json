@@ -1,0 +1,334 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "sandbox/v1alpha1 overlay",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion"],
+  "properties": {
+    "apiVersion": { "const": "sandbox/v1alpha1" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": { "kind": { "enum": ["compose", "overlay"] }, "path": { "$ref": "#/definitions/text" } },
+      "if": { "properties": { "kind": { "const": "overlay" } } },
+      "then": { "not": { "required": ["path"] } }
+    },
+    "defaults": { "enum": ["compose-local", "explicit"] },
+    "services": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/service" } },
+    "environment": { "type": "array", "items": { "$ref": "#/definitions/rule" } },
+    "profiles": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/profile" } },
+    "inputs": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/input" } },
+    "jobs": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/job" } },
+    "instance": { "$ref": "#/definitions/instance" },
+    "routes": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/route" } },
+    "checks": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/check" } }
+  },
+  "definitions": {
+    "text": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000]+$" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
+    "envKey": { "type": "string", "pattern": "^[^=\\u0000-\\u001f]+$" },
+    "ids": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/id" } },
+    "paths": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/text" } },
+    "scalar": { "type": ["number", "boolean", "string"], "pattern": "^[^\\u0000]*$" },
+    "env": { "type": "object", "propertyNames": { "$ref": "#/definitions/envKey" }, "additionalProperties": { "$ref": "#/definitions/scalar" } },
+    "argv": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[^\\u0000]*$" } },
+    "valueType": { "enum": ["string", "number", "boolean", "file", "port", "url"] },
+    "port": { "anyOf": [{ "type": "integer", "minimum": 1, "maximum": 65535 }, { "const": "auto" }, { "type": "string", "pattern": "^\\$\\{" }] },
+    "condition": { "enum": ["started", "healthy", "completedSuccessfully"] },
+    "needs": {
+      "type": "array", "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/definitions/id" },
+          {
+            "type": "object", "additionalProperties": false, "required": ["target"],
+            "properties": {
+              "target": { "$ref": "#/definitions/id" },
+              "condition": { "$ref": "#/definitions/condition" },
+              "required": { "type": "boolean" }
+            }
+          }
+        ]
+      }
+    },
+    "build": {
+      "oneOf": [
+        { "$ref": "#/definitions/text" },
+        {
+          "type": "object", "additionalProperties": false, "required": ["context"],
+          "properties": {
+            "context": { "$ref": "#/definitions/text" },
+            "dockerfile": { "$ref": "#/definitions/text" }
+          }
+        }
+      ]
+    },
+    "endpoint": {
+      "type": "object", "additionalProperties": false, "required": ["port"],
+      "properties": {
+        "bind": { "enum": ["127.0.0.1", "::1"] },
+        "port": { "$ref": "#/definitions/port" },
+        "protocol": { "enum": ["tcp", "udp"] },
+        "scheme": { "enum": ["http", "https"] }
+      }
+    },
+    "mounts": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["source", "target"],
+        "properties": {
+          "source": { "$ref": "#/definitions/id" },
+          "target": { "type": "string", "pattern": "^/[^\\u0000]+$" },
+          "readOnly": { "type": "boolean" },
+          "noCopy": { "type": "boolean" }
+        }
+      }
+    },
+    "probe": {
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["http", "tcp", "argv"] },
+        "url": { "$ref": "#/definitions/text" },
+        "argv": { "$ref": "#/definitions/argv" },
+        "timeoutMs": { "type": "integer", "minimum": 1 }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "argv" } } }, "then": { "required": ["argv"], "not": { "required": ["url"] } }, "else": { "not": { "required": ["argv"] } } },
+        { "if": { "properties": { "kind": { "const": "http" } } }, "then": { "required": ["url"] }, "else": { "not": { "required": ["url"] } } }
+      ]
+    },
+    "workload": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "role": { "enum": ["long-running", "job"] },
+        "profiles": { "$ref": "#/definitions/ids" },
+        "image": { "$ref": "#/definitions/text" },
+        "build": { "$ref": "#/definitions/build" },
+        "argv": { "$ref": "#/definitions/argv" },
+        "cwd": { "$ref": "#/definitions/text" },
+        "endpoint": { "$ref": "#/definitions/endpoint" },
+        "needs": { "$ref": "#/definitions/needs" },
+        "storage": { "$ref": "#/definitions/mounts" },
+        "probe": { "$ref": "#/definitions/probe" },
+        "env": {
+          "type": "object", "propertyNames": { "$ref": "#/definitions/envKey" },
+          "additionalProperties": { "anyOf": [{ "$ref": "#/definitions/scalar" }, { "type": "null" }] }
+        }
+      }
+    },
+    "envFiles": {
+      "type": "object", "propertyNames": { "$ref": "#/definitions/text" },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object", "additionalProperties": false, "required": ["keys"],
+            "properties": { "keys": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/envKey" } } }
+          },
+          {
+            "type": "object", "additionalProperties": false, "required": ["replace"],
+            "properties": { "replace": { "const": true } }
+          }
+        ]
+      }
+    },
+    "output": {
+      "type": "object", "additionalProperties": false, "required": ["type", "from"],
+      "properties": {
+        "type": { "$ref": "#/definitions/valueType" },
+        "from": { "$ref": "#/definitions/text" },
+        "sensitive": { "type": "boolean" }
+      }
+    },
+    "service": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "workload": { "$ref": "#/definitions/workload" },
+        "run": { "enum": ["native", "container", "fake", "exclude"] },
+        "reason": { "$ref": "#/definitions/text" },
+        "replacement": { "$ref": "#/definitions/id" },
+        "argv": { "$ref": "#/definitions/argv" },
+        "cwd": { "$ref": "#/definitions/text" },
+        "image": { "$ref": "#/definitions/text" },
+        "build": { "$ref": "#/definitions/build" },
+        "endpoint": { "$ref": "#/definitions/endpoint" },
+        "needs": { "$ref": "#/definitions/needs" },
+        "replaceNeeds": { "$ref": "#/definitions/needs" },
+        "storage": { "$ref": "#/definitions/mounts" },
+        "probe": { "$ref": "#/definitions/probe" },
+        "watch": { "$ref": "#/definitions/paths" },
+        "envFiles": { "$ref": "#/definitions/envFiles" },
+        "addEnv": { "$ref": "#/definitions/env" },
+        "outputs": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/output" } }
+      },
+      "not": { "required": ["needs", "replaceNeeds"] },
+      "allOf": [
+        { "if": { "required": ["run"], "properties": { "run": { "const": "exclude" } } }, "then": { "required": ["reason"] }, "else": { "not": { "required": ["reason"] } } },
+        { "if": { "required": ["run"], "properties": { "run": { "const": "fake" } } }, "then": { "required": ["replacement"] }, "else": { "not": { "required": ["replacement"] } } }
+      ]
+    },
+    "generate": {
+      "type": "object", "additionalProperties": false, "required": ["id", "bytes", "encoding"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "encoding": { "enum": ["hex", "base64", "base64url"] }
+      }
+    },
+    "rule": {
+      "type": "object", "additionalProperties": false, "required": ["services"],
+      "properties": {
+        "services": {
+          "oneOf": [
+            { "$ref": "#/definitions/id" },
+            {
+              "type": "object", "additionalProperties": false, "required": ["group", "workloads"],
+              "properties": { "group": { "$ref": "#/definitions/id" }, "workloads": { "allOf": [{ "$ref": "#/definitions/ids" }, { "minItems": 1 }] } }
+            }
+          ]
+        },
+        "keep": {
+          "oneOf": [
+            { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/envKey" } },
+            {
+              "type": "object", "minProperties": 1, "propertyNames": { "$ref": "#/definitions/envKey" },
+              "additionalProperties": {
+                "type": "object", "additionalProperties": false, "required": ["default"],
+                "properties": { "default": { "$ref": "#/definitions/scalar" } }
+              }
+            }
+          ]
+        },
+        "bind": { "allOf": [{ "$ref": "#/definitions/env" }, { "minProperties": 1 }] },
+        "generate": {
+          "type": "object", "minProperties": 1, "propertyNames": { "$ref": "#/definitions/envKey" },
+          "additionalProperties": { "$ref": "#/definitions/generate" }
+        },
+        "drop": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/envKey" } },
+        "match": {
+          "type": "object", "additionalProperties": false, "required": ["type", "origin", "action"],
+          "properties": {
+            "type": { "enum": ["number", "boolean", "string"] },
+            "origin": { "enum": ["declared", "inherited"] },
+            "action": { "enum": ["keep", "drop"] }
+          }
+        }
+      },
+      "anyOf": [{ "required": ["keep"] }, { "required": ["bind"] }, { "required": ["generate"] }, { "required": ["drop"] }, { "required": ["match"] }]
+    },
+    "profile": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "sourceProfiles": { "$ref": "#/definitions/ids" },
+        "include": { "$ref": "#/definitions/ids" },
+        "omit": { "$ref": "#/definitions/ids" },
+        "routes": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/id" } }
+      }
+    },
+    "input": {
+      "type": "object", "additionalProperties": false, "required": ["type"],
+      "properties": {
+        "type": { "$ref": "#/definitions/valueType" },
+        "default": { "$ref": "#/definitions/scalar" },
+        "values": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/scalar" } },
+        "sensitive": { "type": "boolean" }
+      }
+    },
+    "job": {
+      "type": "object", "additionalProperties": false, "required": ["argv", "stage"],
+      "properties": {
+        "argv": { "$ref": "#/definitions/argv" },
+        "cwd": { "$ref": "#/definitions/text" },
+        "environment": { "$ref": "#/definitions/env" },
+        "stage": { "enum": ["build", "beforeReady", "afterReady"] },
+        "needs": { "$ref": "#/definitions/needs" },
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "onFailure": { "enum": ["fail", "warn"] },
+        "enabledBy": { "$ref": "#/definitions/id" },
+        "inputs": { "$ref": "#/definitions/paths" },
+        "exclude": { "$ref": "#/definitions/paths" },
+        "outputs": { "$ref": "#/definitions/paths" },
+        "consumers": { "$ref": "#/definitions/ids" }
+      },
+      "if": { "properties": { "stage": { "const": "build" } } },
+      "then": { "required": ["inputs", "outputs", "consumers"] },
+      "else": { "not": { "anyOf": [{ "required": ["inputs"] }, { "required": ["exclude"] }, { "required": ["outputs"] }, { "required": ["consumers"] }] } }
+    },
+    "tls": {
+      "oneOf": [
+        { "const": "off" },
+        {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "cert": { "$ref": "#/definitions/text" }, "key": { "$ref": "#/definitions/text" }, "ca": { "$ref": "#/definitions/text" },
+            "provider": {
+              "type": "object", "additionalProperties": false, "required": ["argv", "output"],
+              "properties": {
+                "argv": { "$ref": "#/definitions/argv" },
+                "output": {
+                  "type": "object", "additionalProperties": false, "required": ["cert", "key", "ca"],
+                  "properties": { "cert": { "const": "file" }, "key": { "const": "file" }, "ca": { "const": "file" } }
+                }
+              }
+            }
+          },
+          "oneOf": [
+            { "required": ["cert", "key", "ca"], "not": { "required": ["provider"] } },
+            { "required": ["provider"], "not": { "anyOf": [{ "required": ["cert"] }, { "required": ["key"] }, { "required": ["ca"] }] } }
+          ]
+        }
+      ]
+    },
+    "instance": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "ttlSeconds": { "type": "integer", "minimum": 1 },
+        "expireWhenTreeVanishes": { "type": "boolean" },
+        "listeners": {
+          "type": "object", "propertyNames": { "$ref": "#/definitions/id" },
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "bind": { "enum": ["127.0.0.1", "::1"] }, "port": { "$ref": "#/definitions/port" },
+              "hostLabel": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" },
+              "tls": { "$ref": "#/definitions/tls" }
+            }
+          }
+        }
+      }
+    },
+    "route": {
+      "type": "object", "additionalProperties": false, "required": ["listener", "match"],
+      "properties": {
+        "listener": { "$ref": "#/definitions/id" },
+        "match": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "path"],
+          "properties": { "kind": { "enum": ["exact", "prefix"] }, "path": { "type": "string", "pattern": "^/[^?#\\u0000]*$" } }
+        },
+        "target": { "$ref": "#/definitions/id" },
+        "stripPrefix": { "type": "boolean" },
+        "websocket": { "type": "boolean" },
+        "reject": { "type": "integer", "minimum": 400, "maximum": 599 }
+      },
+      "oneOf": [{ "required": ["target"] }, { "required": ["reject"] }]
+    },
+    "check": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "argv": { "$ref": "#/definitions/argv" },
+        "url": { "$ref": "#/definitions/text" },
+        "method": { "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "bodyIncludes": { "$ref": "#/definitions/text" },
+        "environment": { "$ref": "#/definitions/env" },
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "authenticated": { "type": "boolean" },
+        "mutating": { "type": "boolean" }
+      },
+      "oneOf": [
+        { "required": ["argv"], "not": { "anyOf": [{ "required": ["url"] }, { "required": ["method"] }, { "required": ["status"] }, { "required": ["bodyIncludes"] }] } },
+        { "required": ["url"], "not": { "anyOf": [{ "required": ["argv"] }, { "required": ["environment"] }] } }
+      ]
+    }
+  }
+}

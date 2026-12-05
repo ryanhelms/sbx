@@ -140,11 +140,11 @@ async function workload(id, node, root, base) {
   return result;
 }
 
-export async function readCompose(root, specified) {
+export async function readCompose(root, specified, options) {
   const path = await composePath(root, specified);
   const file = relative(root, path);
   const location = { file, line: 1, column: 1 };
-  const document = decodeYaml(await readText(path, 512 * 1024, location), file);
+  const document = decodeYaml(await readText(path, 512 * 1024, location), file, options);
   const spec = fields(document, 'root Compose', ['version', 'name', 'services', 'volumes'], true);
   if (!spec.has('services')) invalid(document, 'Compose needs a services mapping.');
   const workloads = [];

@@ -20,7 +20,9 @@ export async function confinedPath(root, candidate, type, location) {
     const canonical = await realpath(candidate);
     assertWithin(canonical);
     const info = await stat(canonical);
-    if (type === 'file' ? info.isFile() : info.isDirectory()) return canonical;
+    if (type === 'file' ? info.isFile() : type === 'directory' ? info.isDirectory() : info.isFile() || info.isDirectory()) {
+      return canonical;
+    }
   } catch (error) {
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
   }

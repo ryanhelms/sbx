@@ -1,0 +1,297 @@
+import { environment } from '../compose/environment.js';
+import { isExpression } from '../compose/fields.js';
+import { readCompose } from '../compose/reader.js';
+import { inventoryVersion } from '../inventory.js';
+import { entries, fail, own, projectPath } from './config.js';
+
+const nonLiteral = (value) => isExpression(value) || (typeof value === 'string' && value.includes('$$'));
+
+export function needList(needs = [], at) {
+  const targets = new Set();
+  return needs.map((value, index) => {
+    const location = at(index);
+    const { target, condition = 'started', required = true } = typeof value === 'string' ? { target: value } : value;
+    if (targets.has(target)) fail('INVALID_DEPENDENCY', 'A dependency target is declared more than once.', location);
+    targets.add(target);
+    return { target, condition, required, restart: false, location };
+  });
+}
+
+function localWorkload(id, config) {
+  const spec = own(config.data.services, id).workload;
+  const at = (...keys) => config.at('services', id, 'workload', ...keys);
+  const env = config.node('services', id, 'workload').entries.get('env');
+  const dependencies = needList(spec.needs, (index) => at('needs', index));
+  const result = {
+    id,
+    role: spec.role ?? 'long-running',
+    location: at(),
+    profile: { anyOf: spec.profiles ?? [] },
+    ports: spec.endpoint ? [{ target: spec.endpoint.port, protocol: spec.endpoint.protocol ?? 'tcp', location: at('endpoint') }] : [],
+    dependencies,
+    storage: (spec.storage ?? []).map((mount, index) => ({ ...mount, kind: 'volume', location: at('storage', index) })),
+    environment: environment(env, id),
+    environmentFiles: [],
+  };
+  for (const [key, name] of [['argv', 'command'], ['cwd', 'cwd'], ['build', 'build'], ['image', 'image'], ['probe', 'health']]) {
+    if (Object.hasOwn(spec, key)) result[name] = spec[key];
+  }
+  return result;
+}
+
+export async function createInventory(tree, config, requestedCompose) {
+  const { source, services, jobs } = config.data;
+  if (requestedCompose !== undefined && source) {
+    fail('INVALID_ARGUMENT', 'Choose the Compose source through the overlay or --compose.', config.at('source'));
+  }
+  if (source?.kind === 'compose' && source.path !== undefined) {
+    await projectPath(tree.root, source.path, 'file', config.at('source', 'path'));
+  }
+  let discovered;
+  if (source?.kind === 'overlay') {
+    discovered = { source: { kind: 'overlay', path: config.file }, workloads: [], storage: [] };
+  } else {
+    discovered = await readCompose(tree.root, requestedCompose ?? source?.path, { redactErrors: true });
+  }
+  const { workloads } = discovered;
+  const ids = new Set(workloads.map(({ id }) => id));
+  const origins = new Map(workloads.map(({ id }) => [id, 'compose']));
+  for (const [id, service] of entries(services)) {
+    if (service.workload) {
+      if (ids.has(id)) fail('WORKLOAD_COLLISION', 'A workload declaration must use an unused ID.', config.at('services', id, 'workload'));
+      ids.add(id);
+      workloads.push(localWorkload(id, config));
+      origins.set(id, 'overlay');
+    } else if (!ids.has(id)) {
+      fail('STALE_SELECTOR', 'A service override no longer matches a workload.', config.at('services', id));
+    }
+  }
+  for (const [id, spec] of entries(jobs)) {
+    const at = (...keys) => config.at('jobs', id, ...keys);
+    if (ids.has(id)) fail('WORKLOAD_COLLISION', 'A job must use an unused workload ID.', at());
+    ids.add(id);
+    origins.set(id, 'job');
+    const env = config.node('jobs', id).entries.get('environment');
+    workloads.push({
+      id, role: 'job', location: at(), profile: { anyOf: [] }, ports: [],
+      dependencies: needList(spec.needs, (index) => at('needs', index)),
+      storage: [], environment: environment(env, id), environmentFiles: [], command: spec.argv,
+    });
+  }
+  return [{ version: inventoryVersion, tree, ...discovered }, origins];
+}
+
+export function planProfiles(config, inventory, requested) {
+  const sourceProfiles = new Set(inventory.workloads.flatMap(({ profile }) => profile.anyOf));
+  const ids = new Set(inventory.workloads.map(({ id }) => id));
+  const profiles = new Map([[null, { sourceProfiles: [], include: [], omit: [] }]]);
+  for (const name of sourceProfiles) {
+    if (nonLiteral(name)) fail('UNRESOLVED_SOURCE', 'Source profile selection must be literal.', inventory.workloads.find((row) => row.profile.anyOf.includes(name)).location);
+    profiles.set(name, { name, sourceProfiles: [name], include: [], omit: [] });
+  }
+  for (const [name, spec] of entries(config.data.profiles)) {
+    const at = (...keys) => config.at('profiles', name, ...keys);
+    for (const [index, source] of (spec.sourceProfiles ?? []).entries()) {
+      if (!sourceProfiles.has(source)) fail('INVALID_PROFILE', 'Unknown source profile.', at('sourceProfiles', index));
+    }
+    for (const field of ['include', 'omit']) {
+      for (const [index, id] of (spec[field] ?? []).entries()) {
+        if (!ids.has(id)) fail('INVALID_PROFILE', 'Unknown profile workload.', at(field, index));
+      }
+    }
+    if (spec.include?.some((id) => spec.omit?.includes(id))) {
+      fail('INVALID_PROFILE', 'A workload cannot be both explicitly included and omitted.', at());
+    }
+    profiles.set(name, { name, sourceProfiles: [], include: [], omit: [], ...spec });
+  }
+  if (requested !== undefined && !profiles.has(requested)) fail('INVALID_PROFILE', 'Unknown run profile.', config.at('profiles'));
+  return { selected: profiles.get(requested ?? null), profiles };
+}
+
+export function isSelected(workload, profile) {
+  const { id, profile: { anyOf } } = workload;
+  if (profile.omit.includes(id)) return false;
+  return profile.include.includes(id) || anyOf.length === 0 || anyOf.some((name) => profile.sourceProfiles.includes(name));
+}
+
+function rewrittenNeeds(overlay, original, at) {
+  const field = overlay.replaceNeeds !== undefined ? 'replaceNeeds' : 'needs';
+  const override = overlay[field];
+  if (override === undefined) return original;
+  const replacement = needList(override, (index) => at(field, index));
+  if (field === 'replaceNeeds') return replacement;
+  return [...new Map([...original, ...replacement].map((edge) => [edge.target, edge])).values()];
+}
+
+function validateSourceLiteral(value, location) {
+  for (const item of Array.isArray(value) ? value : [value]) {
+    if (isExpression(item)) fail('UNRESOLVED_SOURCE', 'Replace the unresolved Compose field in the overlay.', location);
+  }
+}
+
+function imageName(value, location) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/.test(value) || value.includes('://')) {
+    fail('INVALID_IMAGE', 'Use a literal image name with an optional tag or digest.', location);
+  }
+  return value;
+}
+
+async function localBuild(root, raw, at) {
+  const spec = typeof raw === 'string' ? { context: raw } : raw;
+  const context = await projectPath(root, spec.context, 'directory', at('context'));
+  const dockerfile = spec.dockerfile
+    ? await projectPath(root, spec.dockerfile, 'file', at('dockerfile'))
+    : undefined;
+  return { context, dockerfile };
+}
+
+function publications(source, endpoint, location) {
+  if (endpoint) {
+    if (typeof endpoint.port !== 'number') fail('INVALID_ATTACHMENT', 'A container target port must be a fixed number.', location);
+    return [{
+      target: endpoint.port, protocol: endpoint.protocol ?? 'tcp', bind: endpoint.bind ?? '127.0.0.1',
+      appProtocol: endpoint.scheme, published: 'auto', location,
+    }];
+  }
+  return source.map((port) => {
+    if (port.hostIp !== undefined && !['127.0.0.1', '::1'].includes(port.hostIp)) {
+      fail('UNSAFE_ATTACHMENT', 'Explicit host addresses must be loopback. Override the endpoint to request a loopback publication.', port.location);
+    }
+    if (port.target === undefined || nonLiteral(port.target) || nonLiteral(port.published) ||
+        nonLiteral(port.appProtocol) || nonLiteral(port.name) || nonLiteral(port.mode)) {
+      fail('UNRESOLVED_SOURCE', 'Port declarations must be concrete before planning.', port.location);
+    }
+    if (port.mode === 'ingress') fail('UNSAFE_ATTACHMENT', 'Ingress publication is unsupported.', port.location);
+    const { target, protocol, appProtocol, name } = port;
+    return { target, protocol, appProtocol, name, bind: port.hostIp ?? '127.0.0.1', published: 'auto', location: port.location };
+  });
+}
+
+function volumes(source, declared) {
+  const targets = new Set();
+  return source.map((mount) => {
+    if (mount.kind !== 'volume' || nonLiteral(mount.source) || nonLiteral(mount.target) || nonLiteral(mount.readOnly) ||
+        nonLiteral(mount.noCopy) || !/^\/[^\x00-\x1f]*$/.test(mount.target) ||
+        mount.target.split('/').some((part) => part === '.' || part === '..')) {
+      fail('UNSAFE_ATTACHMENT', 'Use a literal run-owned named volume and absolute mount target.', mount.location);
+    }
+    const target = mount.target.replace(/\/+$/g, '').replace(/\/+/g, '/');
+    if (!target || targets.has(target) || /^\/var\/run\/(?:docker|podman)\.sock(?:\/|$)/.test(target)) {
+      fail('UNSAFE_ATTACHMENT', 'The volume target is reserved or duplicated.', mount.location);
+    }
+    if (declared && !declared.has(mount.source)) fail('INVALID_ATTACHMENT', 'The named volume is undeclared.', mount.location);
+    targets.add(target);
+    return { ...mount, target, lifetime: 'run' };
+  });
+}
+
+const runtimeFields = ['argv', 'cwd', 'image', 'build', 'endpoint', 'storage', 'probe', 'watch', 'outputs', 'addEnv'];
+const nativeOnly = ['cwd', 'watch'];
+const containerOnly = ['image', 'build', 'storage'];
+
+export async function classifyWorkload(workload, origin, config, defaults, tree, declaredVolumes) {
+  const { id, location, role } = workload;
+  const overlay = own(config.data.services, id) ?? {};
+  const job = origin === 'job' ? own(config.data.jobs, id) : undefined;
+  const base = overlay.workload ?? {};
+  const at = (...keys) => config.at('services', id, ...keys);
+  const from = (field, ...keys) => {
+    if (job) return config.at('jobs', id, field, ...keys);
+    if (Object.hasOwn(overlay, field)) return at(field, ...keys);
+    if (Object.hasOwn(base, field)) return at('workload', field, ...keys);
+    return location;
+  };
+  const defaultRun = defaults === 'compose-local' && origin === 'compose' ? 'container' : undefined;
+  const run = overlay.run ?? (job ? 'native' : defaultRun);
+  const result = {
+    id, role, run, location,
+    rule: overlay.run ? { priority: 'exact', location: at('run') }
+      : run ? { priority: 'default', name: job ? 'job' : defaults, location } : undefined,
+    dependencies: rewrittenNeeds(overlay, workload.dependencies, at),
+    ports: [], storage: [], environment: [], replaced: [],
+    reason: overlay.reason, replacement: overlay.replacement,
+    locations: from, origin,
+  };
+  if (!run) return result;
+  const fields = run === 'native' ? containerOnly : run === 'container' ? nativeOnly : runtimeFields;
+  for (const field of fields) {
+    if (Object.hasOwn(overlay, field)) fail('INVALID_RUNNER_FIELD', 'The field is incompatible with the selected runner.', at(field));
+    if (Object.hasOwn(base, field) && ['native', 'container'].includes(run)) {
+      fail('INVALID_RUNNER_FIELD', 'The workload field is incompatible with the selected runner.', from(field));
+    }
+  }
+  if (run === 'fake' || run === 'exclude') return result;
+
+  const pick = (field, source) => {
+    if (Object.hasOwn(overlay, field)) {
+      if (source !== undefined) result.replaced.push({ field, location: at(field) });
+      return overlay[field];
+    }
+    return source;
+  };
+  if (overlay.replaceNeeds !== undefined) result.replaced.push({ field: 'needs', location: at('replaceNeeds') });
+  const argv = pick('argv', workload.command);
+  result.argvForm = origin === 'compose' && overlay.argv === undefined && run === 'container' ? 'compose' : 'argv';
+  const probe = pick('probe', workload.health);
+  const endpoint = pick('endpoint', base.endpoint ?? (workload.ports.length ? workload.ports : undefined));
+  result.probe = probe;
+  result.outputs = overlay.outputs ?? {};
+  if (origin === 'compose') {
+    if (overlay.argv === undefined && run === 'container') validateSourceLiteral(argv, location);
+    if (run === 'container') {
+      validateSourceLiteral(workload.entrypoint, location);
+      result.entrypoint = workload.entrypoint;
+    }
+    if (overlay.probe === undefined && probe && run === 'container') {
+      for (const field of Object.values(probe)) validateSourceLiteral(field, location);
+    }
+  }
+
+  if (run === 'native') {
+    result.argv = overlay.argv ?? job?.argv ?? base.argv;
+    if (!result.argv) fail('MISSING_RUNNER_INPUT', 'A native workload needs explicit argv.', from('argv'));
+    const cwd = pick('cwd', job?.cwd ?? base.cwd) ?? '.';
+    result.cwd = await projectPath(tree.root, cwd, 'directory', from('cwd'));
+    if (base.endpoint || overlay.endpoint) {
+      result.endpoint = { bind: '127.0.0.1', scheme: 'http', protocol: 'tcp', ...endpoint };
+    }
+    result.probe = overlay.probe ?? base.probe;
+    result.watch = [];
+    for (const [index, path] of (overlay.watch ?? []).entries()) {
+      result.watch.push(await projectPath(tree.root, path, 'path', from('watch', index), { future: true }));
+    }
+    if (origin === 'compose') {
+      for (const [field, value] of [['image', workload.image], ['build', workload.build], ['ports', workload.ports.length],
+        ['storage', workload.storage.length], ['probe', workload.health], ['entrypoint', workload.entrypoint]]) {
+        if (value !== undefined && value !== 0 && !result.replaced.some((entry) => entry.field === field)) {
+          result.replaced.push({ field, location: at('run') });
+        }
+      }
+    }
+    return result;
+  }
+  result.argv = argv;
+  const image = pick('image', workload.image);
+  const build = pick('build', workload.build);
+  if (image !== undefined) {
+    if (origin === 'compose' && overlay.image === undefined) validateSourceLiteral(image, location);
+    result.image = imageName(image, from('image'));
+  }
+  if (build !== undefined) {
+    if (origin === 'compose' && overlay.build === undefined) {
+      for (const value of Object.values(build)) {
+        if (nonLiteral(value)) fail('UNRESOLVED_SOURCE', 'Replace the unresolved Compose build path.', location);
+      }
+      result.build = build;
+    } else {
+      result.build = await localBuild(tree.root, build, (...keys) => from('build', ...keys));
+    }
+  }
+  if (!result.image && !result.build) fail('MISSING_RUNNER_INPUT', 'A container workload needs an image or build.', location);
+  result.ports = publications(workload.ports, base.endpoint || overlay.endpoint ? endpoint : undefined, from('endpoint'));
+  const storage = pick('storage', base.storage ?? (workload.storage.length ? workload.storage : undefined));
+  result.storage = overlay.storage || base.storage
+    ? volumes(storage.map((mount, index) => ({ kind: 'volume', ...mount, location: from('storage', index) })))
+    : volumes(workload.storage, declaredVolumes);
+  return result;
+}
