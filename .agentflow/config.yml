@@ -24,7 +24,7 @@ policy:
     # actions: {commit: confirm}  # optional tighter ceiling for one operation
   # allow_auto_pr_publication: true  # permit automatic PR creation with its feature-branch push
   # max_approval_window: 15m     # caps the user's approval_window (default 5m)
-  protected_branches: [main, master, develop, "release/*"]
+  protected_branches: [main] # GitHub flow: main is the only long-lived branch
   # coordinator_merge: true      # let an agent `gh pr merge` PRs whose base is not main or master
   test_cmd: npm test
 code_hosting:
