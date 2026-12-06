@@ -8,8 +8,20 @@ const denialCodes = {
   frontend: 'TRUST_FRONTEND', seed: 'TRUST_SEED', image: 'TRUST_IMAGE', mount: 'TRUST_MOUNT', build: 'TRUST_BUILD', path: 'TRUST_PATH', input: 'TRUST_INPUT',
   executable: 'TRUST_EXECUTABLE', plugin: 'TRUST_PLUGIN', network: 'TRUST_NETWORK', alias: 'TRUST_NETWORK',
   publication: 'TRUST_NETWORK', endpoint: 'TRUST_NETWORK', listener: 'TRUST_NETWORK', route: 'TRUST_NETWORK',
-  engineOptions: 'TRUST_ENGINE_OPTIONS',
+  engineOptions: 'TRUST_ENGINE_OPTIONS', imageSource: 'TRUST_IMAGE_SOURCE',
 };
+
+/**
+ * The row that approves an image source's pull or build for one workload: the plug-in by version and
+ * hash, what it does, that it reaches the network, and for a build the digest of the context it is
+ * handed. Nothing else implies this row: not `engineOptions`, and not a setting in the repo.
+ */
+export function imageSourceRow(id, { source, version, sha256, capability, context }) {
+  return {
+    kind: 'imageSource', id,
+    scope: { source, version, sha256, capability, network: true, ...(context && { context: context.sha256 }) },
+  };
+}
 
 export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
   const { capabilities, inputs } = plan;
@@ -87,9 +99,11 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
     }
   }
 
-  for (const { id, image, build, ports, storage, networkAliases, mount: tree } of capabilities.containers) {
+  for (const { id, image, imageSource, build, ports, storage, networkAliases, mount: tree } of capabilities.containers) {
     const { location, argv, argvData, entrypoint } = workloads.get(id);
     if (image) add('image', id, { image }, location);
+    // A plan on the preloaded source adds no row, so its grant is unchanged.
+    if (imageSource?.capability) rows.push({ capability: imageSourceRow(id, imageSource), location });
     if (build) {
       const context = await pathAt(build.context, 'directory', location);
       const dockerfile = await pathAt(build.dockerfile ?? join(context, 'Dockerfile'), 'file', location);
@@ -205,6 +219,9 @@ export function approvedMounts(capabilities) {
   return capabilities.filter(({ kind, scope }) => kind === 'mount' && scope.kind === 'tree' && scope.readOnly === true)
     .map(({ id, scope: { host, target } }) => ({ id, source: host, target }));
 }
+
+/** The pulls and builds a grant approved, as the image source checks them before it starts a plug-in. */
+export const approvedImageSources = (capabilities) => capabilities.filter(({ kind }) => kind === 'imageSource');
 
 /** The plug-in versions a grant approved, as the plug-in host takes them. */
 export function approvedPlugins(capabilities) {

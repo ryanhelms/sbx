@@ -88,7 +88,7 @@ drafts an overlay for a repo with no Compose file. See
 
 ## Detecting facts from repo files
 
-`sbx detect [--tree <directory>] [--app <directory>] [--env-templates]` reads the files a repo
+`sbx detect [--tree <directory>] [--app <directory>] [--env-templates] [--suggest]` reads the files a repo
 already holds and prints what they say about running it. It writes nothing and
 runs nothing. Detection happens only when you ask for it. `inventory`, `plan`
 and the other commands work as before.
@@ -359,6 +359,7 @@ pulls an image and never installs a runtime.
 | `DETECT_JOB` | A job has no clear command or no runner to share. |
 | `DETECT_EXTERNAL_API` | A client library of an outside API, such as S3. Choose a fake or leave it out. |
 | `DETECT_ENVIRONMENT` | An env key with no safe binding. Choose `drop`, or `bind` to a fake. |
+| `DETECT_SUGGESTED` | Only with `--suggest`: a fact that an agent alone stands behind. The draft does not use it. |
 | `PROVIDER_UNBOUND` | Containers are needed and no engine answered. The message says how to set one up. |
 | `DETECT_CONFLICT` | Passed on from detection, such as two app folders. |
 
@@ -1139,6 +1140,97 @@ installation or policy or invoking tooling directly. Enforcing approval
 against hostile code requires a separate principal or VM that controls the
 launcher, policy, and engine.
 
+### Suggestions from an agent
+
+sbx can ask an AI agent to read a repo's docs and suggest facts. This is
+optional and off by default. Without it, detection never starts or contacts an
+agent.
+
+Turn it on in machine or private settings. A repo cannot: `ai` in the repo's
+`.sbx/config.yaml` fails with `SETTINGS_SCOPE`.
+
+```yaml
+# ~/.config/sbx/config.yaml
+apiVersion: sbx.config/v1alpha1
+ai:
+  agent:
+    type: acp                                  # or none, the default
+    command: [/usr/local/bin/my-agent, --acp]  # absolute path, outside the tree
+    allow: [docs/**]                           # optional: more files it may see
+```
+
+Then ask for suggestions:
+
+```sh
+sbx detect --suggest
+sbx detect --suggest --suggest-file 'docs/setup.md'
+```
+
+`--suggest` is the only way an agent is contacted. The agent is any program
+that speaks the [Agent Client Protocol](https://agentclientprotocol.com),
+version 1, on its stdio. sbx is the client.
+
+**What the agent sees.** Only the text of the files you allow. By default that
+is `README.md` and `CONTRIBUTING.md` at the root of the tree. `allow` in
+machine or private settings and `--suggest-file` add patterns in `.gitignore`
+syntax. The core reads the files. The skip rules of detection still apply, so
+a secret file, a file that `.gitignore` hides or a link is never sent, whatever
+the patterns say. At most 8 files are sent, 32 KiB of each and 96 KiB in all.
+The agent gets no path to the repo.
+
+**What the agent can do.** Answer with text. sbx starts it like a plug-in: no
+shell, a fixed small environment, an empty private directory, its own process
+group, bounded output and a time limit of 60 seconds. sbx tells it that the
+client has no file system and no terminal. If the agent asks to read or write
+a file or to run a terminal, sbx answers with an error. If it asks for
+permission, sbx rejects the request. The report lists each refusal under
+`agent.refused`. A real agent that needs credentials needs a wrapper script
+that the machine owns.
+
+**What comes back.** sbx takes one JSON block from the reply and checks each
+fact against the facts schema. Then, whatever the agent claimed:
+
+- The tier is `suggested` and the detector is `agent`. An agent can't claim a
+  higher tier.
+- A fact must cite a file the agent was sent. Any other fact is dropped. The
+  quote in the evidence is the cited line, taken by sbx.
+- Values are redacted like any detector's. An environment fact holds a key
+  name only.
+- At most 50 facts are kept. An agent can't suggest an image, a build or a
+  Compose file.
+
+A suggested fact merges at the lowest tier. It never overrides a fact from a
+file, it always carries `review: true`, and a person must accept it. This is
+why an agent's facts are always suggestions: prose and a model's reading of it
+are guesses, and a guess never runs unreviewed.
+
+`sbx init --detect --suggest [--suggest-file <pattern>]...` asks the same
+agent while it drafts. No suggestion becomes a line of the overlay. Each one is
+a `# DECISION NEEDED (DETECT_SUGGESTED)` comment at the top of the draft and an
+entry in `decisions`. To accept one, write it in the overlay yourself. Runtime
+versions merge as they do for every tier: a suggested `20` agrees with a
+`.nvmrc` that says `20.11.1` and changes nothing, and a suggested `18` is kept
+under `overridden` and loses.
+
+A reply that is malformed, too large, too slow or hostile gives a warning with
+an `AGENT_` code and no facts. The warning names the settings line that bound
+the agent. The rest of the report is unaffected.
+
+With `--suggest`, the report gains an `agent` block:
+
+```json
+"agent": {
+  "type": "acp",
+  "tool": { "path": "/usr/local/bin/my-agent", "sha256": "…" },
+  "files": [{ "file": "README.md", "bytes": 1840, "truncated": false }],
+  "facts": 3,
+  "refused": [{ "method": "fs/read_text_file", "count": 1 }]
+}
+```
+
+The program is hashed before each use, and `tool` records its real path and
+SHA-256.
+
 ## Plug-ins
 
 A plug-in is a separate program that fills one port. sbx starts it, sends it
@@ -1158,6 +1250,7 @@ Every port is open to plug-ins. The manifest's `kind` names the port.
 | `seeder` | Seeder | `seed` | `seed.seeder: <name>` on a job, or `seeder` in a recipe |
 | `evidence` | Ownership evidence | `listeners` | `bindings.evidence: <name>` in settings |
 | `check` | Check runner | `check` | `runner: <name>` on an HTTP check |
+| `image` | Image source | `resolve`, and optionally `build` | `imageSource: <name>` on a container in the overlay |
 
 A plug-in receives data and returns data. The core checks every reply against
 [the protocol schema](schema/plugin-protocol-v1.json) and keeps each safety
@@ -1171,6 +1264,7 @@ decision itself.
 | `seeder` | Build the argv for a database client and read that client's output. | Run anything or reach the database. The core runs each argv through its own `execute` and keeps table order, row limits, deadlines, cancellation and the report. A reply may hold counts and error codes but no row values. |
 | `evidence` | Report which processes listen on a port, and the guard's parent and group. | Say that a listener is owned. The core decides from the reply. A timeout, an error, an incomplete reply or an extra field leaves the answer unknown, and unknown is not owned. |
 | `check` | Judge a response: `passed`, and a `CHECK_` code when it failed. | Make a request or see a URL, a header, a cookie or the environment. The core makes the request and sends the check ID, the status and at most 256 KiB of body. Any other reply fails the check with `CHECK_RUNNER`. |
+| `image` | Name the exact ID of an image, and pull or build it when its manifest says so and the grant approved it. | Start a workload, choose the build context or vouch for its own answer. The core copies the context, checks the grant and looks every ID up on the engine. |
 
 The runtime rules:
 
@@ -1384,6 +1478,67 @@ under `skipped`, in plain words:
   those steps for every seeder.
 - `check`: the request and its timeout. The core makes every request.
 
+### Image sources
+
+By default sbx uses the `preloaded` image source. It never pulls and never
+builds: the image must already be on the engine. An `image` plug-in is another
+source. A container picks one by name:
+
+```yaml
+apiVersion: sandbox/v1alpha1
+source: {kind: overlay}
+services:
+  web: {run: container, workload: {image: "web:dev"}, imageSource: buildpack-image}
+```
+
+`image` is the reference the source is asked for. A workload with
+`imageSource` takes no `build` and no `mount`, in `sandbox/v1alpha1` and
+`sandbox/v1alpha2` alike. The plan refuses either mix with
+`INVALID_RUNNER_FIELD`. `imageSource: preloaded` is the default and
+changes nothing.
+
+The manifest of an image plug-in lists what it does beyond a lookup:
+`capabilities: [pull]`, `[build]` or neither. Both need network access.
+
+**A pull or a build needs approval.** `trust review` shows one `imageSource`
+row for each workload that uses such a source:
+
+```json
+{ "kind": "imageSource", "id": "web",
+  "scope": { "source": "buildpack-image", "version": "0.1.0", "sha256": "…",
+             "capability": "build", "network": true, "context": "…" } }
+```
+
+The row names the plug-in by version and hash, the capability, that it
+reaches the network and, for a build, the SHA-256 of the build context. A run
+whose grant lacks that exact row stops with `TRUST_IMAGE_SOURCE` before the
+plug-in starts. Nothing else implies the row: not `engineOptions`, and not a
+setting in the repo. A change to a file in the context changes the digest, so
+it needs a new review.
+
+**The build context is a copy the core makes.** It holds the files detection
+may read: no secret file, nothing `.gitignore` hides, no link and no
+dependency or output folder such as `node_modules`, `vendor` or `dist`. The
+limits are 4,096 files, 16 MiB for one file and 128 MiB in all. A tree past a
+limit is refused (`IMAGE_CONTEXT_LIMIT`). The plug-in gets the copy's path and
+never the repo's.
+
+**The core verifies the answer.** The plug-in returns an image ID. sbx looks
+that ID up on the engine of the run. If the engine does not hold exactly that
+ID, the run stops with `IMAGE_UNVERIFIED`. The image's volumes come from the
+engine, never from the plug-in.
+
+**Options come from the machine.** A plug-in's options are the provider
+instance named after it in machine or private settings, such as the path of a
+builder. A repo cannot define an instance (`PROVIDER_LOCATION`), and an option
+that points into the tree is refused (`IMAGE_SETTINGS`).
+
+[`plugins/buildpack-image`](plugins/buildpack-image) is a reference image
+source. It wraps a builder CLI that the machine configured, such as Cloud
+Native Buildpacks `pack build` or Railpack, to build an app image with no
+Dockerfile. It is in the repo and not in the npm package. It was tested with a
+fake builder only and was not run against a real `pack` or Railpack.
+
 ### The reference plug-in
 
 [`plugins/procfile-reader`](plugins/procfile-reader) is the reader shown
@@ -1416,8 +1571,8 @@ still decides how each workload runs, and a native workload still takes its
 
 `trust review` lists each plug-in the plan uses as a `plugin` capability with
 its kind, version and directory SHA-256, and for a reader the files it reads.
-That covers the reader, each recipe pack, each seeder and check runner a plan
-names, and a runtime or evidence plug-in bound in settings. Enrollment pins
+That covers the reader, each recipe pack, each seeder, check runner and image
+source a plan names, and a runtime or evidence plug-in bound in settings. Enrollment pins
 those values in the grant. Under `trust check` and `up`, sbx starts a plug-in
 only when its installed version and hash match the grant. A different version
 fails with `TRUST_PLUGIN` before the plug-in runs, and you review again.

@@ -234,7 +234,7 @@ function journalController(store, record, engine, emit) {
 export async function superviseRun(options, authority, {
   store: path, engine, processes, clock = Date.now, managed = false, preflight, createStore = false, events: observers,
 }, effect) {
-  return withApprovedPlan(options, authority, async ({ plan, executables, plugins, mounts }) => {
+  return withApprovedPlan(options, authority, async ({ plan, executables, plugins, mounts, imageGrants }) => {
     const prepared = await preflight?.(plan, executables, mounts);
     const { root: tree, git } = plan.inventory.tree;
     const grantStore = await realpath(authority.grantStore);
@@ -267,7 +267,7 @@ export async function superviseRun(options, authority, {
           await mkdir(controller.run.workPath, { mode: 0o700 });
         }
         emit('status', { from: null, to: 'starting', reason: null });
-        const result = await effect({ plan, executables, plugins, run: controller.run, prepared, log });
+        const result = await effect({ plan, executables, plugins, imageGrants, run: controller.run, prepared, log });
         await controller.close();
         if (managed) return await reconcile(store, record, { engine, processes, emit, sender: true });
         await move(store, record, 'unknown', emit);

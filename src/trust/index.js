@@ -5,7 +5,7 @@ import { compilePlan } from '../plan/compiler.js';
 import { readTree } from '../tree.js';
 import { builtinProviders } from '../wiring/index.js';
 import {
-  approvedMounts, approvedPlugins, requireCapabilities, resolveCapabilities, summarizeCapabilities,
+  approvedImageSources, approvedMounts, approvedPlugins, requireCapabilities, resolveCapabilities, summarizeCapabilities,
 } from './capabilities.js';
 import {
   deny, digest, executableIdentity, identifyCheckout, outsideCheckouts, ownedDirectory, resolveExecutableDirectory,
@@ -182,7 +182,10 @@ async function preflight(options, authority) {
   const report = { version, tree: tree.root, grantId, approved: true, capabilities: summarizeCapabilities(capabilities) };
   const executables = capabilities.filter(({ kind }) => kind === 'executable').map(({ id, scope }) => ({ id, ...scope }));
   // Only rows that passed `requireCapabilities` get here, so each mount is one the grant names.
-  return { plan, executables, mounts: approvedMounts(capabilities), report, plugins };
+  return {
+    plan, executables, mounts: approvedMounts(capabilities), report, plugins,
+    imageGrants: approvedImageSources(policy.capabilities),
+  };
 }
 
 export async function checkTrust(options, authority) {

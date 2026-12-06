@@ -13,7 +13,8 @@ export function comparable(plan) {
 }
 
 // The state that the stages of one managed run share. Every stage takes this object as its first argument.
-export function createContext({ plan, executables, plugins, run, prepared, log }, options, authority, runtime, processes, verifyListener) {
+export function createContext({ plan, executables, plugins, imageGrants, run, prepared, log }, options, authority, runtime, processes,
+  verifyListener) {
   const { root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure, builds, routeTargets } = prepared;
   const { engine, clock = Date.now, onReady, pollMs = 250 } = runtime;
   const endpoints = new Map();
@@ -27,8 +28,14 @@ export function createContext({ plan, executables, plugins, run, prepared, log }
   const redact = (value) => passwords.reduce((text, password) => text.replaceAll(password, '[redacted]'), value);
   const cancel = new AbortController();
   const signal = runtime.signal ? AbortSignal.any([cancel.signal, runtime.signal]) : cancel.signal;
+  // A workload that names an image plug-in gets its image from it. Every other one stays on the default source.
+  const sourceFor = async (workload) => (workload.imageSource
+    ? (await import('../../plugins/image.js')).pluginImageSource(workload, {
+      plugins, grants: imageGrants, root, instances: authority.imageSettings, signal,
+    })
+    : undefined);
   const containers = containerLauncher(run, engine, values, undefined, prepared.mounts,
-    forwarders({ run, engine, processes, signal }));
+    forwarders({ run, engine, processes, signal }), sourceFor);
   const home = join(run.workPath, 'home');
   const tmp = join(run.workPath, 'tmp');
   const configuration = comparable(plan);

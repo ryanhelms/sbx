@@ -227,10 +227,10 @@ function volumes(source, declared) {
   });
 }
 
-const runtimeFields = ['argv', 'cwd', 'image', 'build', 'endpoint', 'storage', 'probe', 'watch', 'outputs', 'addEnv',
+const runtimeFields = ['argv', 'cwd', 'image', 'imageSource', 'build', 'endpoint', 'storage', 'probe', 'watch', 'outputs', 'addEnv',
   'engineOptions', 'mount'];
 const nativeOnly = ['cwd', 'watch'];
-const containerOnly = ['image', 'build', 'storage', 'mount'];
+const containerOnly = ['image', 'imageSource', 'build', 'storage', 'mount'];
 
 export async function classifyWorkload(workload, origin, config, defaults, tree, declaredVolumes) {
   const { id, location, role } = workload;
@@ -335,6 +335,16 @@ export async function classifyWorkload(workload, origin, config, defaults, tree,
     }
   }
   if (!result.image && !result.build) fail('MISSING_RUNNER_INPUT', 'A container workload needs an image or build.', location);
+  // `preloaded` is the default source, so naming it changes nothing. Any other name is an image plug-in,
+  // which the compiler looks up on this machine.
+  if (overlay.imageSource !== undefined && overlay.imageSource !== 'preloaded') {
+    // A built image with the tree mounted over it is a mix nobody reviewed as one thing, so it is refused.
+    if (!result.image || result.build || overlay.mount) {
+      fail('INVALID_RUNNER_FIELD', 'An image source supplies `image`. Name the image and leave `build` and `mount` out.',
+        at('imageSource'));
+    }
+    result.imageSource = { source: overlay.imageSource };
+  }
   result.ports = publications(workload.ports, base.endpoint || overlay.endpoint ? endpoint : undefined, from('endpoint'));
   const storage = pick('storage', base.storage ?? (workload.storage.length ? workload.storage : undefined));
   result.storage = overlay.storage || base.storage

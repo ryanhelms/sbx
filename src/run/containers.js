@@ -45,8 +45,10 @@ async function treeMount(workload, mounts, engine) {
 
 // `granted` holds the tree mounts the grant approved, by workload. Without it no host path is ever sent.
 // `forwards` opens the endpoints of an engine that declares `forward` in place of `publish`. See ./forwards.js.
-export function containerLauncher(run, engine, values, source = imageSource(), granted, forwards) {
+// `sourceFor(workload)` may name another source for one workload, such as an image plug-in.
+export function containerLauncher(run, engine, values, source = imageSource(), granted, forwards, sourceFor = () => undefined) {
   const images = new Map();
+  const keyOf = ({ image, imageSource: from }) => JSON.stringify([from?.source ?? source.type, image]);
   const named = new Map();
   const forwarded = supports(engine, 'forward') && !supports(engine, 'publish');
   let network;
@@ -64,10 +66,11 @@ export function containerLauncher(run, engine, values, source = imageSource(), g
         if (error instanceof RunError) error.step ??= 'engine';
         throw error;
       }
-      for (const { id, image } of workloads) {
-        if (images.has(image)) continue;
+      for (const workload of workloads) {
+        const { id, image } = workload;
+        if (images.has(keyOf(workload))) continue;
         try {
-          images.set(image, await source.resolve(image, engine));
+          images.set(keyOf(workload), await (await sourceFor(workload) ?? source).resolve(image, engine));
         } catch (error) {
           if (error instanceof RunError) error.step ??= id;
           throw error;
@@ -78,7 +81,7 @@ export function containerLauncher(run, engine, values, source = imageSource(), g
     // with its endpoints. The engine turns each into its own objects.
     async start(workload, health) {
       const argv = values.argv(workload.argvData, workload) ?? workload.argv;
-      const image = images.get(workload.image);
+      const image = images.get(keyOf(workload));
       network ??= await run.create('network', 'private');
       const mounts = [];
       for (const { source, target, readOnly, noCopy } of workload.storage) {

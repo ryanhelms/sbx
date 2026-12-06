@@ -18,7 +18,8 @@
       "type": "object",
       "additionalProperties": { "type": "integer", "minimum": 0 }
     },
-    "limits": { "$ref": "#/definitions/limits" }
+    "limits": { "$ref": "#/definitions/limits" },
+    "agent": { "$ref": "#/definitions/agent" }
   },
   "definitions": {
     "fields": {
@@ -415,7 +416,47 @@
         }
       }
     },
+    "agent": {
+      "description": "Present only with `--suggest`: the agent gateway that was asked, the program it started, the files it was sent and what it asked for and was refused. Every fact it gave has the detector `agent` and the tier `suggested`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "files", "facts", "refused"],
+      "properties": {
+        "type": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+        "tool": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "sha256"],
+          "properties": { "path": { "type": "string" }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "bytes", "truncated"],
+            "properties": {
+              "file": { "$ref": "#/definitions/fields/properties/path" },
+              "bytes": { "type": "integer", "minimum": 0 },
+              "truncated": { "type": "boolean" }
+            }
+          }
+        },
+        "facts": { "type": "integer", "minimum": 0 },
+        "refused": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["method", "count"],
+            "properties": { "method": { "type": "string", "maxLength": 64 }, "count": { "type": "integer", "minimum": 1 } }
+          }
+        },
+        "error": { "type": "string", "pattern": "^AGENT_[A-Z_]+$" }
+      }
+    },
     "warning": {
+      "description": "`file` is a tree-relative path. A warning from the agent names the settings file that bound it.",
       "type": "object",
       "additionalProperties": false,
       "required": ["code", "message"],

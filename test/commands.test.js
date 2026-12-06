@@ -23,7 +23,7 @@ const help = `Usage:
   sbx plan [--explain] [--tree <directory>] [--config <file>] [--profile <name>]
   sbx init [--write] [--tree <directory>] [--config <file>] [--profile <name>]
   sbx init --detect [--write] [--tree <directory>] [--app <directory>] [--env-templates] [--profile <name>]
-      [--docker-socket <path>]
+      [--docker-socket <path>] [--suggest [--suggest-file <pattern>]...]
   sbx trust <review|enroll> [--grant-store <directory>] [--tree <directory>] [--config <file>] [--profile <name>]
       [--linked-root <directory>]... [--exec-dir <directory>]...
   sbx trust check [--grant-store <directory>] [--tree <directory>] [--config <file>] [--profile <name>]
@@ -42,7 +42,7 @@ const help = `Usage:
   sbx providers test [<instance>] [--tree <directory>] [--profile <name>] [--docker-socket <path>]
   sbx config explain [<setting>] [--tree <directory>] [--profile <name>] [--docker-socket <path>]
   sbx config render [--tree <directory>] [--config <file>]
-  sbx detect [--tree <directory>] [--app <directory>] [--env-templates]
+  sbx detect [--tree <directory>] [--app <directory>] [--env-templates] [--suggest [--suggest-file <pattern>]...]
   sbx plugin add <directory> [--plugin-store <directory>]
   sbx plugin ls [--plugin-store <directory>]
   sbx plugin remove <name> [--plugin-store <directory>]

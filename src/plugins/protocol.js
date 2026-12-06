@@ -27,4 +27,5 @@ export const ports = Object.freeze({
   seeder: row('seeder', ['seed']),
   evidence: row('evidence', ['listeners']),
   check: row('check', ['check']),
+  image: row('image source', ['resolve'], ['build']),
 });

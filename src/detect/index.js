@@ -102,10 +102,13 @@ function appDecision(facts) {
 }
 
 /**
- * Reads facts from the files in a tree and merges them by tier. Nothing is written or run.
+ * Reads facts from the files in a tree and merges them by tier. Nothing is written or run, unless
+ * `suggest` asks the agent that machine settings bound.
  * A report with open decisions or reached limits is still a complete, valid report.
  */
-export async function detect({ tree = process.cwd(), app, envTemplates = false, limits: overrides } = {}, registry = detectors) {
+export async function detect({
+  tree = process.cwd(), app, envTemplates = false, limits: overrides, suggest = false, suggestFiles = [], machine, agentLimits,
+} = {}, registry = detectors) {
   const workspace = await readTree(tree);
   const selected = await appPath(workspace.root, app);
   const limits = { ...defaultLimits, ...overrides };
@@ -167,6 +170,17 @@ export async function detect({ tree = process.cwd(), app, envTemplates = false, 
     facts.push(...valid);
   }
 
+  // The one place an agent is asked, and only with `--suggest`. Its facts join at the lowest tier, after
+  // every detector, so the fact limit drops them first.
+  let agent;
+  if (suggest === true) {
+    const { suggestFacts } = await import('../agent/suggest.js');
+    const suggested = await suggestFacts({ root: workspace.root, scan, allow: suggestFiles, machine, limits: agentLimits });
+    facts.push(...suggested.facts);
+    warnings.push(...suggested.warnings);
+    ({ agent } = suggested);
+  }
+
   if (facts.length > limits.maxFacts) {
     scan.reach('maxFacts', `More than ${limits.maxFacts} facts were found. The rest were left out.`);
     facts.length = limits.maxFacts;
@@ -180,6 +194,7 @@ export async function detect({ tree = process.cwd(), app, envTemplates = false, 
     warnings: warnings.sort((a, b) => order(a.file ?? '', b.file ?? '') || (a.line ?? 0) - (b.line ?? 0) || order(a.code, b.code)),
     skipped: Object.fromEntries(Object.entries(scan.skipped).sort(([a], [b]) => order(a, b))),
     limits: { ...limits, hit: scan.hit },
+    ...(agent && { agent }),
   };
   if (!isReport(report)) {
     throw new DiscoveryError('DETECT_INVALID', 'The detection report does not match the facts/v1alpha1 schema.');
