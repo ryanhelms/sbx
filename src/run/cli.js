@@ -7,6 +7,7 @@ import { readRunLogins } from './logins.js';
 import { readRunLog } from './logs.js';
 import { runtimeProviders } from './providers.js';
 import { listRuns, runWorkloads } from './runtime.js';
+import { readRunStatus, watchRunEvents } from './status.js';
 import { collectRuns, downRun } from './supervisor.js';
 import { runVersion, scopedTree } from './store.js';
 
@@ -23,7 +24,7 @@ async function beforeFirstRun(command, values) {
   throw new DiscoveryError('RUN_NOT_FOUND', 'No run has been recorded yet.');
 }
 
-export async function runCommand(command, values, id, launcher, onReady) {
+export async function runCommand(command, values, id, launcher, onReady, write) {
   const options = { store: values['run-store'] ?? defaultRunStore(), tree: values.tree, all: values.all, id };
   if (command !== 'up' && values['run-store'] === undefined && await absent(options.store)) {
     return beforeFirstRun(command, values);
@@ -32,6 +33,17 @@ export async function runCommand(command, values, id, launcher, onReady) {
   if (command === 'logins') return readRunLogins(options);
   if (command === 'logs') return readRunLog(options);
   if (command === 'check') return checkRun(options);
+  if (command === 'status') {
+    if (!values.watch) return readRunStatus(options);
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    process.on('SIGINT', cancel);
+    try {
+      return await watchRunEvents({ ...options, signal: stop.signal, write });
+    } finally {
+      process.off('SIGINT', cancel);
+    }
+  }
 
   const engine = values['docker-socket'] === undefined ? undefined : runtimeProviders.get('docker').open({ socket: values['docker-socket'] });
   try {

@@ -218,6 +218,8 @@ drains the run.
 sbx up --tree "$checkout"
 # In a second terminal, using the same tree and run store
 sbx ls --tree "$checkout"
+sbx status --tree "$checkout"
+sbx status --watch --tree "$checkout"
 sbx check --tree "$checkout"
 sbx logs "$run_id" --tree "$checkout"
 sbx down --tree "$checkout"
@@ -225,9 +227,9 @@ sbx gc --tree "$checkout"
 sbx gc --apply --tree "$checkout"
 ```
 
-`check` and `down` select the tree's sole active run when the ID is omitted.
-If several runs match, use `ls` to find the opaque run ID and supply it to
-`check` or `down`. An explicit ID also selects retained journal records.
+`status`, `check` and `down` select the tree's sole active run when the ID is
+omitted. If several runs match, use `ls` to find the opaque run ID and supply
+it. An explicit ID also selects retained journal records.
 `ls --all` lists the selected store. Status becomes `unknown` when the latest
 readiness evidence expires. The `pending` field of `ls` lists the IDs of runs
 whose cleanup did not finish. They stay `stopping` until `down` or `gc --apply`
@@ -261,6 +263,43 @@ arguments, URLs, passwords or response bodies. The file stops at 256 KiB and
 then ends with one `truncated` line. Like the log, it is kept with the journal
 after cleanup. A run changes state only along one table of allowed moves. A
 `stopped` run never changes again, and a `failed` run can only be cleaned up.
+
+`sbx status` prints one JSON document for the chosen run. `run` is the stored
+record summary, as `ls` shows it. `live` says whether the run's supervisor
+answered. When it did, `supervisor` holds its current `state`, `reason`,
+`step`, `generation`, `observedAt`, `buildGeneration`, `jobs` and `workloads`.
+The answer carries no environment values, passwords or URLs. A supervisor
+that does not answer within two seconds counts as not live.
+
+`sbx status --watch` prints the run's events as JSON lines. It prints the
+events already in the file, then each new one. It ends when the run is
+`stopped` or `failed`, or on Ctrl-C, and exits 0. It reads the events file and
+the journal only, so it never waits on the supervisor. It accepts the file
+only as a private regular file owned by your account and never follows a
+link. It reads no further than the 256 KiB limit and prints the `truncated`
+line when there is one. A run that never reaches a final state keeps the
+watch open until Ctrl-C.
+
+A live supervisor opens a private control endpoint on loopback. It takes
+three requests: `check` runs the check batch, `status` returns the summary
+above, and `drain` asks the run to stop. The key is in the run's private work
+directory. Each request and reply carries a proof made with that key, and a
+proof for one request does not pass for another. Requests have no body. A
+request is used once and expires after 15 seconds. The supervisor answers an
+authenticated request of any other type with `CONTROL_REQUEST`, and gives
+every unauthenticated request the same empty refusal.
+
+`sbx down` tries three things in order:
+
+1. It takes the run lock and cleans up from the journal. This works when no
+   supervisor is running.
+2. If a supervisor holds the lock, it sends `drain`. The supervisor replies
+   that it accepted, then stops the run as it does on Ctrl-C.
+3. If the endpoint is absent, does not reply within two seconds, or fails
+   authentication, it writes the stop file that the supervisor also watches.
+
+After step 2 or 3, `down` waits up to 20 seconds in total for the lock, then
+confirms cleanup from the journal.
 
 For container workloads, pass the local Docker Unix socket to `up` and cleanup.
 The runtime uses preloaded Linux images, a run-owned bridge, named volumes and

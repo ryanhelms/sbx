@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DiscoveryError } from '../errors.js';
 import { withApprovedPlan } from '../trust/index.js';
+import { callControl } from './control.js';
 import { RunError } from './errors.js';
 import { createEvents, runEmitter } from './events.js';
 import { isProcessIdentity, kinds, marks, objectName, openRunStore, runVersion, scopedTree, selectRun } from './store.js';
@@ -21,6 +22,9 @@ const conflicts = {
   REMOVE_FAILED: 'The owned object could not be removed.',
   BUILD_RESTORE_PENDING: 'An interrupted build may have partial outputs. The private build backups were retained.',
 };
+
+// How long down waits for a supervisor to accept a drain request before it falls back to the stop file.
+const drainTimeout = 2_000;
 
 function issue(code, resource = {}) {
   return { code, message: conflicts[code], ...resource };
@@ -364,8 +368,12 @@ export async function downRun({ store: path, tree: input, id: requested, engine,
   } catch (error) {
     if (error.code !== 'RUN_BUSY' || !record.managed) throw error;
   }
-  await store.requestStop(id);
+  // A live supervisor holds the lock. Ask it to stop over its control endpoint. Without an authenticated
+  // acceptance in time, leave the stop file it also watches. Either way the wait below is the same.
   const deadline = Date.now() + 20_000;
+  const accepted = await callControl(store, record, 'drain', drainTimeout)
+    .then(({ statusCode, result }) => statusCode === 200 && result.accepted === true, () => false);
+  if (!accepted) await store.requestStop(id);
   while (true) {
     try {
       return await drain();

@@ -60,19 +60,33 @@ export function createContext({ plan, executables, run, prepared, log }, options
     // a copy in a local variable goes stale.
     buildGeneration: 0, buildFailure: undefined, reloadFailure: undefined, lastSummary: undefined,
     lastBuild: new Map(), lastWatch: new Map(), pendingBuild: undefined, loggedAt: 0, controlFailure: undefined,
+    state: 'starting',
+  };
+}
+
+const workloadSummary = (live) => toObject(new Map([...live].map(([id, current]) =>
+  [id, { generation: current.generation, ...(current.child ? { pid: current.child.pid } : { id: current.id }) }])));
+
+// What a live supervisor answers to a status request. It repeats what publish stores in the record,
+// and never carries environment values, arguments, passwords or URLs.
+export function liveStatus(ctx) {
+  const { reason = null, step, at } = ctx.lastSummary?.evidence ?? {};
+  return {
+    state: ctx.signal.aborted ? 'stopping' : ctx.state, reason, step, generation: ctx.run.generation, observedAt: at,
+    buildGeneration: ctx.buildGeneration, jobs: toObject(ctx.jobStates), workloads: workloadSummary(ctx.live),
   };
 }
 
 export function publish(ctx, status, reason = null, step) {
   const { clock, endpoints, listeners, run, jobStates, seeds, live } = ctx;
   const observedAt = clock();
+  ctx.state = status;
   ctx.lastSummary = {
     endpoints: [...endpoints.values()].flat(),
     listeners: [...listeners.values()].map(({ id, host, port, origin }) => ({ id, host, port, origin })),
     log: run.logPath, buildGeneration: ctx.buildGeneration, jobs: toObject(jobStates),
     ...(seeds.size && { seeds: toObject(seeds) }),
-    workloads: toObject(new Map([...live].map(([id, current]) =>
-      [id, { generation: current.generation, ...(current.child ? { pid: current.child.pid } : { id: current.id }) }]))),
+    workloads: workloadSummary(live),
     evidence: { at: observedAt, validUntil: observedAt + evidenceLifetime, generation: run.generation, reason, step },
   };
   return run.update(status, ctx.lastSummary);
