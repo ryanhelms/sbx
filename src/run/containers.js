@@ -46,15 +46,16 @@ export function containerLauncher(run, engine, values) {
         }
       }
     },
-    async start(workload, healthcheck) {
-      const environment = Object.entries(values.environment(workload)).map(([key, setting]) => `${key}=${setting}`);
+    // Asks the engine for neutral resources: the run's private network, run volumes, then the workload
+    // with its endpoints. The engine turns each into its own objects.
+    async start(workload, health) {
       const argv = values.argv(workload.argvData, workload) ?? workload.argv;
       const image = images.get(workload.image);
-      network ??= await run.create('network', 'bridge');
+      network ??= await run.create('network', 'private');
       const mounts = [];
-      for (const { source, ...mount } of workload.storage) {
+      for (const { source, target, readOnly, noCopy } of workload.storage) {
         if (!named.has(source)) named.set(source, await run.create('volume', source));
-        mounts.push({ ...mount, id: named.get(source) });
+        mounts.push({ volume: named.get(source), target, readOnly, noCopy });
       }
       for (const target of image.volumes) {
         if (!target.startsWith('/') || target === '/' || posix.normalize(target) !== target ||
@@ -62,19 +63,22 @@ export function containerLauncher(run, engine, values) {
           unsupported('The image declares an unsupported volume target.', workload.location);
         }
         if (!mounts.some((mount) => mount.target === target)) {
-          mounts.push({ id: await run.create('volume', workload.id + ':' + target), target });
+          mounts.push({ volume: await run.create('volume', workload.id + ':' + target), target });
         }
       }
       const id = await run.create('container', workload.id, {
-        command: argv, entrypoint: workload.entrypoint ?? undefined, environment, network, image: image.id, mounts,
-        ports: workload.ports, aliases: [workload.id, ...(workload.networkAliases ?? [])], healthcheck,
+        image: image.id, argv, entrypoint: workload.entrypoint ?? undefined, env: values.environment(workload),
+        network: { id: network, aliases: [workload.id, ...(workload.networkAliases ?? [])] }, mounts,
+        endpoints: workload.ports.map(({ target, protocol, bind, published }) =>
+          ({ target, protocol, host: bind, port: published })),
+        health, engineOptions: workload.engineOptions?.[engine.type],
       });
       const actual = await run.startContainer(id);
       if (actual.length !== workload.ports.length || workload.ports.some(({ target, protocol }) =>
         actual.filter((binding) => binding.host === '127.0.0.1' && binding.target === target &&
           binding.protocol === protocol && Number.isInteger(binding.port) &&
           binding.port > 0 && binding.port <= 65535).length !== 1)) {
-        throw new RunError('ENGINE_PUBLICATION', 'Docker did not report exactly the requested loopback publications.');
+        throw new RunError('ENGINE_PUBLICATION', 'The engine did not report exactly the requested loopback publications.');
       }
       return { id, publications: actual };
     },

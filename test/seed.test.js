@@ -176,9 +176,10 @@ function fakeEngine() {
   const engine = {
     identify: async () => 'fake:owned',
     image: async () => ({ id: 'image', volumes: [] }),
-    create: async (kind, { labels, options }) => {
+    plan: async (requests) => requests.map((request) => ({ ...request, sealed: ['argv', 'env', 'health'] })),
+    create: async ({ marks: labels, ...request }) => {
       const id = 'id-' + (objects.size + 1);
-      objects.set(id, { id, labels, running: true, options });
+      objects.set(id, { id, labels, running: true, request });
       return { id };
     },
     inspect: async (kind, id) => objects.get(id) ?? null,
@@ -187,9 +188,9 @@ function fakeEngine() {
     async exec(id, expected, argv) {
       assert.equal(objects.get(id).id, expected.id);
       assert.deepEqual(objects.get(id).labels, expected.labels);
-      assert.ok(objects.get(id).options.environment.includes('PGHOST=outside.invalid'));
-      assert.ok(objects.get(id).options.environment.includes('PGHOSTADDR=203.0.113.77'));
-      assert.ok(objects.get(id).options.environment.includes('PGSERVICE=wrong'));
+      assert.equal(objects.get(id).request.env.PGHOST, 'outside.invalid');
+      assert.equal(objects.get(id).request.env.PGHOSTADDR, '203.0.113.77');
+      assert.equal(objects.get(id).request.env.PGSERVICE, 'wrong');
       assert.deepEqual(argv.slice(0, 2), ['/usr/bin/env', '-i']);
       assert.ok(!argv.some((arg) => /outside\.invalid|wrong|203\.0\.113/.test(arg)));
       assert.ok(argv.includes('--host=/var/run/postgresql'));
@@ -339,7 +340,7 @@ async function heldSeed(t) {
   });
   await f.approve();
   const { engine, objects } = fakeEngine();
-  const published = (id) => objects.get(id)?.options?.ports ?? [];
+  const published = (id) => objects.get(id)?.request?.endpoints ?? [];
   engine.start = async (id) => published(id).map(({ target }) => ({ target, protocol: 'tcp', host: '127.0.0.1', port }));
   engine.inspect = async (kind, id) => {
     const object = objects.get(id);

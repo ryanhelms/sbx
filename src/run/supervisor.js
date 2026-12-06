@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, realpath, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -34,6 +34,24 @@ function issue(code, resource = {}) {
 function matches(expected, actual) {
   return actual.id === expected.id && actual.stamp === expected.stamp && actual.labels &&
     Object.entries(expected.labels).every(([key, value]) => actual.labels[key] === value);
+}
+
+// The neutral kind an engine is asked for, by the kind the journal records.
+const requestKinds = { network: 'network', volume: 'volume', container: 'workload' };
+const isMap = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// The journal's copy of an intent. An engine lists the paths that hold run values, such as the
+// environment. Each keeps only a digest, so no value a run generated outlives it on disk.
+function journaled(intent) {
+  const copy = JSON.parse(JSON.stringify(intent));
+  for (const path of Array.isArray(copy.sealed) ? copy.sealed : []) {
+    const keys = String(path).split('.');
+    const last = keys.pop();
+    const owner = keys.reduce((node, key) => (isMap(node) && Object.hasOwn(node, key) ? node[key] : undefined), copy);
+    if (!isMap(owner) || !Object.hasOwn(owner, last)) continue;
+    owner[last] = { sha256: createHash('sha256').update(JSON.stringify(owner[last])).digest('hex') };
+  }
+  return copy;
 }
 
 function expectedFor(run, resource) {
@@ -130,23 +148,32 @@ function journalController(store, record, engine, emit) {
       resources: () => record.resources.filter(({ state }) => state === 'recorded')
         .map(({ kind, id, logical }) => ({ kind, id, logical })),
       pinEngine: () => serialize(pinEngine),
-      create(kind, logical, options) {
+      // Two steps. The engine plans the request into an intent, which reaches disk before any effect.
+      // Then it creates exactly that intent, and the exact ID it returns is recorded.
+      create(kind, logical, request) {
         return serialize(async () => {
           if (!kinds.includes(kind) || typeof logical !== 'string') throw new TypeError('Invalid journal resource.');
           await pinEngine();
-          if (kind === 'container' && options) {
-            await verified('network', options.network);
-            for (const { id } of options.mounts) await verified('volume', id);
+          if (kind === 'container' && request) {
+            await verified('network', request.network?.id);
+            for (const { volume } of request.mounts ?? []) await verified('volume', volume);
           }
           const resource = { kind, logical, token: randomUUID(), state: 'intent' };
           resource.name = objectName(record, resource);
+          const labels = marks(record, resource);
+          // A request the engine cannot plan is refused here, before anything is journaled.
+          const planned = await engine.plan([{ ...request, kind: requestKinds[kind], name: resource.name, marks: labels }]);
+          if (!Array.isArray(planned) || planned.length !== 1 || !isMap(planned[0])) {
+            throw new RunError('ENGINE_RESPONSE', 'The engine did not plan exactly the requested resource.');
+          }
+          const [intent] = planned;
+          resource.intent = journaled(intent);
           record.resources.push(resource);
           await store.save(record);
 
-          const labels = marks(record, resource);
           let reply;
           try {
-            reply = await engine.create(kind, { name: resource.name, labels, options });
+            reply = await engine.create(intent);
           } catch (error) {
             // Only an explicit refusal retires the intent. A lost reply stays on record.
             if (error.refused === true) {

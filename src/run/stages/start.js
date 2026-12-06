@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RunError } from '../errors.js';
 import { fixtureFields, privateOutput } from '../exports.js';
-import { automaticPort, dockerHealth } from '../probes.js';
+import { automaticPort, workloadHealth } from '../probes.js';
 import { startProcess } from './commands.js';
 import { runJob } from './jobs.js';
 
@@ -31,7 +31,7 @@ export async function startWorkload(ctx, workload, previousPort) {
   const { id } = workload;
   const current = { generation: randomUUID() };
   if (workload.run === 'container') {
-    const launched = await containers.start(workload, dockerHealth(workload, values));
+    const launched = await containers.start(workload, workloadHealth(workload, values));
     current.id = launched.id;
     const mapped = launched.publications.map((binding) => makeEndpoint(workload, binding));
     endpoints.set(id, mapped);

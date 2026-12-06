@@ -183,7 +183,7 @@ function volumes(source, declared) {
   });
 }
 
-const runtimeFields = ['argv', 'cwd', 'image', 'build', 'endpoint', 'storage', 'probe', 'watch', 'outputs', 'addEnv'];
+const runtimeFields = ['argv', 'cwd', 'image', 'build', 'endpoint', 'storage', 'probe', 'watch', 'outputs', 'addEnv', 'engineOptions'];
 const nativeOnly = ['cwd', 'watch'];
 const containerOnly = ['image', 'build', 'storage'];
 

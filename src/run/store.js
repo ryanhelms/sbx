@@ -78,16 +78,19 @@ export function isProcessIdentity(value) {
     typeof value.start === 'string' && value.start.length > 0 && value.start.length <= 512;
 }
 
+const isMap = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
 function validResource(run, resource) {
   return resource && kinds.includes(resource.kind) && validId(resource.token) &&
     resource.name === objectName(run, resource) && typeof resource.logical === 'string' &&
     ['intent', 'recorded', 'removed'].includes(resource.state) &&
     (resource.state === 'intent' ? resource.id === undefined : typeof resource.id === 'string' && resource.id.length > 0) &&
-    (resource.stamp === undefined || typeof resource.stamp === 'string');
+    (resource.stamp === undefined || typeof resource.stamp === 'string') &&
+    // What the engine planned to create. A record written before engines planned has none.
+    (resource.intent === undefined || isMap(resource.intent));
 }
 
 // What a run keeps of the provider bound to one port. A record written before providers were journaled has none.
-const isMap = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 const validProvider = (entry) => isMap(entry) && typeof entry.instance === 'string' && entry.instance.length > 0 &&
   typeof entry.type === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(entry.type) &&
   (entry.version === null || typeof entry.version === 'string') && isMap(entry.options) &&

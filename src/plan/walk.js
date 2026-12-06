@@ -26,6 +26,9 @@ export function walkPlan(plan, visitor = {}) {
     return copy;
   };
   const each = (change) => (rows) => rows.map(change);
+  // Data whose shape another party owns. Every scalar in it is raw.
+  const deep = (item, ...at) => Array.isArray(item) ? item.map((part, index) => deep(part, ...at, index))
+    : item && typeof item === 'object' ? record(item, (part, key) => deep(part, ...at, key)) : raw(item, ...at);
 
   const endpoint = (item, ...at) => item && patch(item, { port: (port) => value(port, ...at, 'port') });
   const probe = (item, ...at) => item && patch(item, {
@@ -58,6 +61,7 @@ export function walkPlan(plan, visitor = {}) {
         patch(spec, { from: (from) => raw(from, ...at, 'outputs', key, 'from') })),
       outputValues: (outputs) => record(outputs, (output, key) =>
         patch(output, { value: (data) => value(data, ...at, 'outputValues', key) })),
+      engineOptions: (engines) => record(engines, (options, engine) => deep(options, ...at, 'engineOptions', engine)),
     });
   }
 
