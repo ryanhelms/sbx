@@ -25,7 +25,9 @@ export const runCommands = [
     type: 'up',
     usage: ['up [--grant-store <directory>] [--run-store <directory>] [--tree <directory>] [--config <file>]\n' +
       '      [--profile <name>] [--docker-socket <path>] [--seed <number>]'],
-    options: { 'grant-store': text, ...store, compose: text, config: text, profile: text, ...engine, seed: text },
+    options: {
+      'grant-store': text, 'plugin-store': text, ...store, compose: text, config: text, profile: text, ...engine, seed: text,
+    },
     validate: ({ seed }) => seed === undefined || (/^-?\d+$/.test(seed) && Number.isSafeInteger(Number(seed))),
     execute(context) {
       const { values } = context;

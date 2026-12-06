@@ -9,6 +9,7 @@ export const usageText = (registry) => `Usage:
 ${registry.list().flatMap(({ usage }) => usage).map((line) => `  ${commandName} ${line}`).join('\n')}
 
 Grant store defaults to ~/.${commandName}-grants. Run store defaults to ~/.${commandName}-runs.
+Plug-in store defaults to ~/.config/${commandName}/plugins. Commands that compile a plan also take --plugin-store.
 Use ${commandName} ls to find the run ID when several runs match a tree.
 Command results use versioned JSON. Errors and progress go to stderr.`;
 

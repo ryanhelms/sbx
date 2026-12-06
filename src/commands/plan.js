@@ -2,7 +2,7 @@ import { readInventory } from '../inventory.js';
 import { failures, flag, text } from './options.js';
 
 const source = { tree: text, compose: text };
-const plan = { ...source, config: text, profile: text };
+const plan = { ...source, config: text, profile: text, 'plugin-store': text };
 
 async function report(values, explain, check) {
   const { compilePlan } = await import('../plan/compiler.js');

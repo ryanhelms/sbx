@@ -17,8 +17,11 @@ async function operatorInput(prompt) {
 }
 
 export async function trustCommand(action, options, launcher) {
-  const { 'grant-store': grantStore = defaultGrantStore(), 'linked-root': linkedRoots, 'exec-dir': executableDirs, ...plan } = options;
-  const authority = { grantStore, linkedRoots, executableDirs, launcher };
+  const {
+    'grant-store': grantStore = defaultGrantStore(), 'plugin-store': pluginStore, 'linked-root': linkedRoots,
+    'exec-dir': executableDirs, ...plan
+  } = options;
+  const authority = { grantStore, pluginStore, linkedRoots, executableDirs, launcher };
   // A grant covers the providers this machine binds for the tree, as `up` will resolve them.
   if (action !== 'revoke') {
     authority.providers = (await resolveProviders({ tree: plan.tree, profile: plan.profile })).records;

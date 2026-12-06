@@ -4,7 +4,7 @@ import { commandName } from '../branding.js';
 import { compilePlan } from '../plan/compiler.js';
 import { readTree } from '../tree.js';
 import { builtinProviders } from '../wiring/index.js';
-import { requireCapabilities, resolveCapabilities, summarizeCapabilities } from './capabilities.js';
+import { approvedPlugins, requireCapabilities, resolveCapabilities, summarizeCapabilities } from './capabilities.js';
 import {
   deny, digest, executableIdentity, identifyCheckout, outsideCheckouts, ownedDirectory, resolveExecutableDirectory,
   sameIdentity, verifyLocation,
@@ -95,7 +95,7 @@ async function prepareReview(options, authority) {
     outsideCheckouts(path, roots, 'TRUST_EXECUTABLE');
     executableDirs.push(path);
   }
-  const plan = await compilePlan(options);
+  const plan = await compilePlan({ ...options, plugins: { store: authority.pluginStore, roots } });
   if (plan.inventory.tree.root !== tree.root || plan.inventory.tree.git?.gitDir !== tree.git?.gitDir) {
     deny('TRUST_CHECKOUT', 'The checkout changed during compilation.');
   }
@@ -150,7 +150,9 @@ async function preflight(options, authority) {
 
   const launcher = await getLauncher(authority, roots);
   if (!sameIdentity(launcher, policy.launcher)) deny('TRUST_LAUNCHER', 'The launcher differs from the approved launcher.');
-  const plan = await compilePlan(options);
+  // Compiling may start a reader plug-in. Only a version this grant approved is started.
+  const plugins = { store: authority.pluginStore, roots, pins: approvedPlugins(policy.capabilities) };
+  const plan = await compilePlan({ ...options, plugins });
   if (plan.inventory.tree.root !== tree.root || plan.inventory.tree.git?.gitDir !== tree.git?.gitDir) {
     deny('TRUST_CHECKOUT', 'The checkout changed during compilation.');
   }

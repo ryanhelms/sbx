@@ -39,7 +39,7 @@ function localWorkload(id, config) {
   return result;
 }
 
-export async function createInventory(tree, config, requestedCompose) {
+export async function createInventory(tree, config, requestedCompose, plugins) {
   const { source, services, jobs } = config.data;
   if (requestedCompose !== undefined && source) {
     fail('INVALID_ARGUMENT', 'Choose the Compose source through the overlay or --compose.', config.at('source'));
@@ -48,9 +48,9 @@ export async function createInventory(tree, config, requestedCompose) {
     await projectPath(tree.root, source.path, 'file', config.at('source', 'path'));
   }
   const discovered = await readSource(tree.root, {
-    kind: source?.kind ?? 'compose', path: requestedCompose ?? source?.path, configFile: config.file,
+    kind: source?.kind ?? 'compose', path: requestedCompose ?? source?.path, reader: source?.reader, configFile: config.file,
     location: source ? config.at('source') : undefined,
-  }, { redactErrors: true });
+  }, { redactErrors: true, plugins });
   const { workloads } = discovered;
   const ids = new Set(workloads.map(({ id }) => id));
   const origins = new Map(workloads.map(({ id }) => [id, 'compose']));
