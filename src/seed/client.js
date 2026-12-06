@@ -1,0 +1,58 @@
+import { performance } from 'node:perf_hooks';
+import { RunError } from '../run/errors.js';
+import { GenerationError } from './generate.js';
+
+export const maxStatement = 96 * 1024; // One argv element must also fit the Linux exec limit.
+const defaultJobMs = 120_000;
+const maxJobMs = 600_000;
+
+export function sqlText(value) {
+  if (typeof value !== 'string' || value.includes('\0')) throw new GenerationError('SEED_INVALID_VALUE');
+  return value;
+}
+
+// The generator writes timestamps as 2001-01-01T10:00:00.000 with an optional Z. Both dialects here
+// store the plain form in UTC.
+export const plainTimestamp = (text) =>
+  text.replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d(?:\.\d+)?)Z?$/, '$1 $2');
+
+// Each reply line is one JSON array. JSON escapes line breaks, so a value cannot add a line.
+export function replyRows(stdout, label) {
+  try {
+    const rows = stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    if (rows.every(Array.isArray)) return rows;
+  } catch { /* Reported below. */ }
+  throw new RunError('SEED_RESPONSE', `${label} did not return the expected seed response.`);
+}
+
+// The deadline, the statement limit and the cancellation that every command-line client shares.
+// A dialect gives the argv for one statement and reads the reply, or throws for a failed command.
+export function commandClient({ label, client, argv, reply }, execute, signal, timeoutMs) {
+  const budget = Math.min(timeoutMs ?? defaultJobMs, maxJobMs);
+  const deadline = performance.now() + budget;
+  const attempt = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
+  const late = () => new RunError('JOB_TIMEOUT', 'The seed job exceeded its deadline.');
+  return async (sql) => {
+    signal.throwIfAborted();
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining < 1) throw late();
+    if (Buffer.byteLength(sql) > maxStatement) throw new GenerationError('SEED_STATEMENT_LIMIT');
+    let result;
+    try {
+      result = await execute(argv(sqlText(sql), remaining), { timeoutMs: remaining, signal: attempt });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (attempt.aborted) throw late();
+      if (error.code === 'ENGINE_EXEC_START') {
+        throw new RunError('SEED_CLIENT_UNAVAILABLE', `Could not start ${client} in the owned image.`);
+      }
+      throw error;
+    }
+    signal.throwIfAborted();
+    if (attempt.aborted) throw late();
+    if ([126, 127].includes(result.code)) {
+      throw new RunError('SEED_CLIENT_UNAVAILABLE', `The owned image needs a usable ${client} executable.`);
+    }
+    return reply(result, late);
+  };
+}

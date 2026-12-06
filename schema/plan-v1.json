@@ -400,11 +400,14 @@
     },
     "seed": {
       "description": "What a seed job fills. The report replaces each `skip` rule with [redacted].",
-      "type": "object", "additionalProperties": false, "required": ["database", "user", "name", "schemas", "seed", "rows", "tables"],
+      "type": "object", "additionalProperties": false, "required": ["database", "seeder", "schemas", "seed", "rows", "tables"],
+      "oneOf": [{ "required": ["user", "name"] }, { "required": ["file"] }],
       "properties": {
         "database": { "description": "The container workload that runs the database.", "type": "string" },
+        "seeder": { "description": "The seeder type chosen for the job, such as postgres, mysql or sqlite.", "type": "string" },
         "user": { "type": "string" },
         "name": { "type": "string" },
+        "file": { "description": "The database file inside the container, for a seeder that fills a file.", "type": "string" },
         "schemas": { "allOf": [{ "$ref": "#/definitions/strings" }, { "minItems": 1 }] },
         "seed": { "type": "integer" },
         "rows": { "type": "integer", "minimum": 0 },

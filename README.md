@@ -94,7 +94,9 @@ after approval.
 | Official image | Default recipe |
 | --- | --- |
 | `redis` | Use the image defaults. The recipe has no generated environment inputs. |
-| `postgres` | Generate a 24-byte hex test password under `POSTGRES_PASSWORD` when Compose and the overlay leave the key undeclared. A declared source key still needs an environment decision. |
+| `postgres` | Generate a 24-byte hex test password under `POSTGRES_PASSWORD` when Compose and the overlay leave the key undeclared. A declared source key still needs an environment decision. Seed jobs use the `postgres` seeder. |
+| `mysql` | Generate a 24-byte hex test password under `MYSQL_ROOT_PASSWORD` in the same way. Seed jobs use the `mysql` seeder. |
+| `mariadb` | Generate a 24-byte hex test password under `MARIADB_ROOT_PASSWORD` in the same way. Seed jobs use the `mysql` seeder. |
 
 Recipes are data, checked against [`schema/recipe-v1alpha1.json`](schema/recipe-v1alpha1.json).
 A repo can add its own as YAML or JSON files under `.sbx/recipes/`. A repo recipe
@@ -103,7 +105,8 @@ beats a built-in one for the same image, and a recipe limited to a tag with
 an error. Every value a recipe generates appears in the plan, so a changed
 recipe needs a new trust review. A recipe may also describe `ports`, a `probe`,
 `storage` paths, `connection` strings and a `seeder`. The plan applies
-`generated` today, and the other fields are listed for later use.
+`generated` and uses `seeder` to choose the seeder of a seed job. The other
+fields are listed for later use.
 
 `recipes` lists the built-in recipes. `recipes --tree <directory>` adds the
 repo's recipes and shows which recipe each image in the source matched.
@@ -528,11 +531,89 @@ are missing. The seeder uses
 the database container started by the run. Remote servers and cloning an
 existing database are outside its scope.
 
+### Seed MySQL, MariaDB or SQLite
+
+The plan chooses one seeder for each seed job and records it as `seeder` in
+the job. It takes `seed.seeder` from the overlay when that is set. Otherwise
+it takes the `seeder` of the recipe that matches the database workload's
+image, and repo recipes count. Otherwise it uses `postgres`. An unknown name
+fails planning with `PROVIDER_UNKNOWN`. The seeder is part of the reviewed
+seed capability, so a different seeder needs a new grant. Grants made before
+the plan recorded the seeder need one new review.
+
+| Seeder | Chosen for | Seed block | Default `schemas` |
+| --- | --- | --- | --- |
+| `postgres` | `postgres` images, and when nothing else applies | `user`, `name` | `public` |
+| `mysql` | `mysql` and `mariadb` images | `user`, `name` | the `name` database |
+| `sqlite` | `seeder: sqlite` only | `file` | `main` |
+
+The row limits, the 96 KiB statement limit, the deadline, the 5-second lock
+wait, the table rules and the report are the same for every seeder.
+
+```yaml
+jobs:
+  populate:
+    stage: beforeReady
+    needs: [migrate]
+    seed:
+      database: kiln        # a mysql or mariadb image
+      user: root
+      name: shale
+  fill:
+    stage: beforeReady
+    needs: [migrate]
+    seed:
+      database: disk        # any container with the file and sqlite3
+      seeder: sqlite
+      file: /data/app.db
+```
+
+**MySQL and MariaDB.** A schema is a database. `schemas` defaults to the
+`name` database and may list others the user can read. Table rules use
+`<database>.<table>`. The image must provide `mysql` or `mariadb` and `/bin/sh`.
+The client connects over the socket at `/var/run/mysqld/mysqld.sock` and reads
+no option file. The official images set a password for every account. The
+seeder takes it inside the container from the image's own environment:
+`MYSQL_ROOT_PASSWORD` or `MARIADB_ROOT_PASSWORD` for `root`, and
+`MYSQL_PASSWORD` or `MARIADB_PASSWORD` for any other user. The password never
+enters the plan, the run record or a command line, and the overlay cannot
+set it. A user that logs in over the socket without a password also works.
+A failed login is `SEED_PASSWORD_REQUIRED`. A missing client is
+`SEED_CLIENT_UNAVAILABLE`. `*_ROOT_PASSWORD_FILE` is not read.
+
+Each table is written under `LOCK TABLES ... WRITE` in one transaction that
+first checks that the table is still empty and was not created again. Every
+`TINYINT` column gets 0 or 1. `TIMESTAMP` values stay before 2038. `SET`
+columns get one label. `YEAR`, spatial and other unlisted types are
+unsupported, so a required column of such a type skips the table with
+`SEED_TYPE_UNSUPPORTED`. A table or column name that holds a backslash is
+skipped with `SEED_INVALID_VALUE`. Prefix and expression unique indexes are
+left to the database. The report gives the SQLSTATE of a refusal and no
+constraint name.
+
+**SQLite.** The database is a file in a container, so `database` names the
+container workload that holds it and `file` gives its absolute path there.
+`file` replaces `user`, `name` and `schemas`. The image must provide `sqlite3`
+3.37 or newer. The file must exist; the seeder never creates it. The only
+schema is `main`, and table rules use `main.<table>`. Each table is written
+in a `BEGIN IMMEDIATE` transaction with foreign keys enforced. Declared types
+map by SQLite's affinity rules, after the common names `BOOLEAN`, `DATE`,
+`TIME`, `DATETIME`, `TIMESTAMP`, `UUID` and `JSON`. A column without a type
+gets text. An `INTEGER PRIMARY KEY` is left to SQLite. Virtual tables and
+their shadow tables are skipped with `SEED_FOREIGN_TABLE`. A refusal is
+reported as SQLSTATE `23000` for a constraint and `HYT00` for a locked
+database. SQLite has no statement timeout, so the job deadline ends a slow
+statement.
+
 Run engine-independent tests with `npm test`. On an explicitly accepted
 local Docker socket with the test images already loaded, run the opt-in
 Docker tests with:
 
 ```sh
 SBX_TEST_DOCKER=1 SBX_TEST_DOCKER_SOCKET=/var/run/docker.sock \
-  node --test test/docker.test.js test/seed.test.js
+  node --test test/docker.test.js test/seed.test.js test/seeders.test.js
 ```
+
+The seeder tests use `mysql:8.4`, `mariadb:11.8` and `keinos/sqlite3:latest`.
+`SBX_TEST_MYSQL_IMAGE`, `SBX_TEST_MARIADB_IMAGE` and `SBX_TEST_SQLITE_IMAGE`
+name other loaded images.

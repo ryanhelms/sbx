@@ -620,7 +620,7 @@ test('seeders share one set of steps, and the dialect is swappable', async () =>
   const { seeders } = await import('../src/seed/index.js');
   const { seedWith } = await import('../src/seed/steps.js');
   const { columnTypes, generateRows } = await import('../src/seed/generate.js');
-  assert.deepEqual(seeders.types(), ['postgres']);
+  assert.deepEqual(seeders.types(), ['mysql', 'postgres', 'sqlite']);
   assert.throws(() => seeders.get('oracle'), { code: 'PROVIDER_UNKNOWN' });
   for (const type of columnTypes) {
     const column = { name: 'c', type, notNull: true, labels: ['a'] };

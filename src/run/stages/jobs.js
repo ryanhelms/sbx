@@ -1,5 +1,4 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { matchRecipe } from '../../recipes/index.js';
 import { seedDatabase } from '../../seed/index.js';
 import { RunError } from '../errors.js';
 import { problem } from '../probes.js';
@@ -19,10 +18,7 @@ export async function runJob(ctx, workload, current, settings = {}) {
     try {
       const database = live.get(job.seed.database);
       if (!database?.id) throw problem('RESOURCE_MISSING', workload.id);
-      // The database image's recipe names its seeder. PostgreSQL is the default.
-      const target = plan.workloads.find(({ id }) => id === job.seed.database);
-      const seeder = matchRecipe(target?.image)?.seeder ?? 'postgres';
-      await seedDatabase(seeder, job.seed, report, async (argv, command) => {
+      await seedDatabase(job.seed.seeder, job.seed, report, async (argv, command) => {
         // Only the ownership check takes a turn in the journal's queue. The command runs outside it,
         // so a long statement does not hold up requests that also need the queue.
         const owned = await run.inspectResource('container', database.id, (expected, observed) => {

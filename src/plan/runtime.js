@@ -1,5 +1,6 @@
 import { entries, fail, own, projectPath } from './config.js';
 import { checkCycles, runnable } from './graph.js';
+import { seeders } from '../seed/index.js';
 import { isSelected } from './workloads.js';
 
 function managedUrl(values, value, caller, location) {
@@ -66,7 +67,7 @@ export function compileOutputs(plans, values) {
   }
 }
 
-export async function compileJobs(config, plans, inputs, tree, profile, sources) {
+export async function compileJobs(config, plans, inputs, tree, profile, sources, recipes) {
   const results = [];
   for (const [id, spec] of entries(config.data.jobs)) {
     const plan = plans.get(id);
@@ -87,7 +88,14 @@ export async function compileJobs(config, plans, inputs, tree, profile, sources)
       }
       if (dependency) dependency.required = true;
       else plan.dependencies.push({ target: target.id, condition: 'started', required: true, restart: false, location });
-      seed = { schemas: ['public'], seed: 1, rows: 10, tables: {}, ...spec.seed };
+      // The overlay names the seeder, or the recipe for the database image does. PostgreSQL is the default.
+      const type = spec.seed.seeder ?? recipes.match(target.image)?.seeder ?? 'postgres';
+      const seeder = seeders.get(type, spec.seed.seeder === undefined ? location : at('seed', 'seeder'));
+      if (Boolean(seeder.file) !== (spec.seed.file !== undefined)) {
+        fail('INVALID_SEED_TARGET', seeder.file ? `The ${type} seeder needs the database \`file\` in place of \`user\` and \`name\`.`
+          : `The ${type} seeder needs \`user\` and \`name\`, and takes no \`file\`.`, at('seed'));
+      }
+      seed = { schemas: seeder.schemas?.(spec.seed) ?? ['public'], seed: 1, rows: 10, tables: {}, ...spec.seed, seeder: type };
     }
     const paths = {};
     for (const field of ['inputs', 'exclude', 'outputs']) {
