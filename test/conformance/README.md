@@ -51,6 +51,12 @@ unsafe sample are refused in `plan`, before a workload exists. Run it against th
 SBX_TEST_DOCKER=1 SBX_TEST_DOCKER_SOCKET=/var/run/docker.sock node --test test/conformance.test.js
 ```
 
+Podman runs the same suite. Run it on Linux, beside the Podman service:
+
+```sh
+SBX_TEST_PODMAN=1 SBX_TEST_PODMAN_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" node --test test/conformance.test.js
+```
+
 A runtime that declares `find` is also tested on its lookup by ownership marks. An object created
 just before a crash is then adopted from its intent's marks and removed, and objects outside the
 journal stay. Without `find`, that object is reported and left in place.

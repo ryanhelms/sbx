@@ -466,6 +466,10 @@ No option can weaken a safety rule. The list holds no privileged mode, no host
 network, PID or IPC namespace, no added capability, no host path or bind mount,
 no device, no publication and no label. The native engine takes no options.
 
+`engineOptions.podman` takes the same options, except `platform`. Podman's
+Docker API ignores a platform and would run the local image as it is, so sbx
+does not offer the option. A workload on Podman gets only `engineOptions.podman`.
+
 Engine options are part of the grant. Adding or changing one fails `trust
 check` and `up` with `TRUST_ENGINE_OPTIONS` until you review and enroll again. A
 plan without engine options compiles to the same plan and the same grant as
@@ -524,7 +528,7 @@ supports:
 ```
 
 - An **instance** is one configured provider with a name, a `type` and that type's
-  options. Each type owns the schema of its options. Docker takes `socket`.
+  options. Each type owns the schema of its options. Docker and Podman take `socket`.
 - A **binding** says which instance fills a port. It is an instance name or
   `{type: <type>}`. A type becomes `defaults.<type>` from the machine file. If
   there is none, it becomes the built-in instance of that type.
@@ -570,7 +574,7 @@ so nothing a checkout holds can block or redirect cleanup. They follow the run
 journal, not today's bindings. See [Run journals and cleanup](#run-journals-and-cleanup).
 
 **Local engines only.** An engine location must be on this machine. For Docker
-that is an absolute path to a Unix socket. A location that reads as a remote
+and Podman that is an absolute path to a Unix socket. A location that reads as a remote
 address, such as `tcp://host:2375`, `ssh://host` or `host:2376`, is refused with
 `PROVIDER_REMOTE`. This holds in settings, for `--docker-socket` and for a
 location recorded in a run journal. Docker over TCP is refused even on
@@ -603,6 +607,65 @@ accept `--tree`, `--profile` and `--docker-socket`.
 | `SETTING_NOT_FOUND` | `config explain` was given a setting that doesn't exist. |
 
 Each error carries the file, line and column of the field to fix.
+
+### Podman
+
+The `podman` type runs containers on a local Podman service. It uses Podman's
+Docker-compatible API, so it shares the Docker adapter. It needs Podman 6.2 or
+newer on Linux. Rootless and rootful services both work.
+
+Start the API socket, load the images, and name the socket in machine settings:
+
+```sh
+systemctl --user enable --now podman.socket   # rootless: $XDG_RUNTIME_DIR/podman/podman.sock
+podman pull docker.io/library/busybox:1.37
+```
+
+```yaml
+# ~/.config/sbx/config.yaml
+apiVersion: sbx.config/v1alpha1
+providers:
+  podman-local:
+    type: podman
+    socket: /run/user/1000/podman/podman.sock
+defaults:
+  podman: podman-local
+bindings:
+  runtime: podman-local
+```
+
+A repo can then ask for `runtime: {type: podman}`. There is no flag for the
+Podman socket and no default socket: each user has their own. `--docker-socket`
+always means Docker. `doctor`, `providers test`, grants and run journals name the
+instance as they do for Docker, and `down` and `gc` reopen it from the journal.
+
+What differs from Docker:
+
+- **Identity.** sbx asks `/version` and Podman's own `/libpod/info`. The service
+  must name itself `Podman Engine`, be 6.2 or newer and run on Linux. Podman has
+  no daemon ID, so the identity is `podman:rootless:<digest>` or
+  `podman:rootful:<digest>`. The digest covers the host name and the storage
+  paths. A service with other storage is another engine, and a run stops with
+  `ENGINE_CHANGED`. An upgrade keeps the identity.
+- **Linux only.** A published port lands where the service runs. On macOS and
+  Windows that is a virtual machine, not this machine's loopback, so the
+  provider fails with `ENGINE_UNSUPPORTED` there.
+- **Loopback is proven, not assumed.** A Podman network cannot default a
+  publication to `127.0.0.1` as a Docker bridge can. Every publication names
+  `127.0.0.1`. After each start sbx reads the bindings back from the container
+  list and from the container itself. If any is on another address, it stops the
+  workload and fails with `ENGINE_PUBLICATION`.
+- **Volumes** are passed as named binds (`<volume>:<target>:ro|rw[,nocopy]`),
+  because Podman ignores `nocopy` on a mount. A mount target that holds a colon
+  is refused.
+- **Health checks.** Podman ignores `start_interval`. Checks in the start period
+  run at the normal interval.
+- **`platform`** is not an engine option. See [Engine options](#engine-options).
+
+Rootless notes: the service runs as you, and so do the containers. Memory, CPU
+and process limits need cgroup v2 with those controllers delegated to your user.
+A `ulimits` value above your own hard limit fails at start. Ports below 1024
+inside a container are fine, because sbx lets Podman choose the loopback port.
 
 ## Approving a checkout family
 
@@ -1001,7 +1064,8 @@ every unauthenticated request the same empty refusal.
 After step 2 or 3, `down` waits up to 20 seconds in total for the lock, then
 confirms cleanup from the journal.
 
-For container workloads, pass the local Docker Unix socket to `up` and cleanup.
+For container workloads, pass the local Docker Unix socket to `up` and cleanup,
+or bind a Docker or Podman instance in settings.
 The runtime uses preloaded Linux images, a run-owned bridge, named volumes and
 engine-assigned publications on `127.0.0.1`. Compose healthchecks use an explicit
 `CMD` argv list. Container image builds and pulls are unavailable here.
@@ -1141,6 +1205,14 @@ Docker Desktop on macOS, the per-user socket can be selected explicitly.
 SBX_TEST_DOCKER=1 node --test test/docker.test.js
 # With an explicitly selected Docker Desktop socket
 SBX_TEST_DOCKER=1 SBX_TEST_DOCKER_SOCKET="$HOME/.docker/run/docker.sock" node --test test/docker.test.js
+```
+
+Podman has the same opt-in tests. Run them on Linux, beside the service, with
+`busybox:1.37` already pulled:
+
+```sh
+SBX_TEST_PODMAN=1 SBX_TEST_PODMAN_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" \
+  node --test test/conformance.test.js test/podman.test.js
 ```
 
 The opt-in test uses the preloaded image, checks the gateway and the direct

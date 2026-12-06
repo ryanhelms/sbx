@@ -4,6 +4,7 @@ import { DiscoveryError } from '../errors.js';
 import { createRegistry } from '../providers/registry.js';
 import { dockerEngineOptions } from './docker-intents.js';
 import { dockerBackend } from './docker.js';
+import { podmanBackend, podmanEngineOptions } from './podman.js';
 import { processAdapter } from './processes.js';
 
 /**
@@ -136,16 +137,28 @@ export const runtimeProviders = createRegistry('runtime', ['open']);
 export const builtinVersion = manifest.version;
 
 const dockerCapabilities = ['containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs', 'find'];
+// Where the engine's API socket is. It is a location: only machine or private settings may set it.
+const socketSettings = {
+  type: 'object', additionalProperties: false,
+  properties: { socket: { type: 'string', pattern: '^/[^\\u0000]*$' } },
+};
 
 runtimeProviders.register({
   type: 'docker', version: builtinVersion, workloads: 'container', capabilities: dockerCapabilities,
-  settings: {
-    type: 'object', additionalProperties: false,
-    properties: { socket: { type: 'string', pattern: '^/[^\\u0000]*$' } },
-  },
+  settings: socketSettings,
   locations: ['socket'],
   engineOptions: dockerEngineOptions,
   open: ({ socket } = {}) => ({ type: 'docker', capabilities: () => [...dockerCapabilities], ...dockerBackend(socket) }),
+});
+
+// Podman serves the Docker API, so it is the Docker adapter with its own identity, options and proof of
+// loopback publication. It has no default socket: a rootless service has one for each user.
+runtimeProviders.register({
+  type: 'podman', version: builtinVersion, workloads: 'container', capabilities: dockerCapabilities,
+  settings: socketSettings,
+  locations: ['socket'],
+  engineOptions: podmanEngineOptions,
+  open: ({ socket } = {}) => ({ type: 'podman', capabilities: () => [...dockerCapabilities], ...podmanBackend(socket) }),
 });
 
 runtimeProviders.register({
