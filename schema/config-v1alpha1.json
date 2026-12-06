@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://sbx.invalid/schema/config-v1alpha1.json",
+  "title": "sbx settings",
+  "description": "Provider instances and bindings. Machine, shared repo and private repo files share this shape. Each layer may set only part of it: the wiring refuses the rest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion"],
+  "properties": {
+    "apiVersion": { "const": "sbx.config/v1alpha1" },
+    "providers": {
+      "description": "Named provider instances. Machine and private repo settings only. Each type owns the schema of its options.",
+      "type": "object", "maxProperties": 64,
+      "propertyNames": { "$ref": "#/definitions/name" },
+      "additionalProperties": { "$ref": "#/definitions/instance" }
+    },
+    "defaults": {
+      "description": "Which instance a type means on this machine. Machine settings only.",
+      "type": "object", "maxProperties": 64,
+      "propertyNames": { "$ref": "#/definitions/name" },
+      "additionalProperties": { "$ref": "#/definitions/name" }
+    },
+    "bindings": { "$ref": "#/definitions/bindings" },
+    "profiles": {
+      "type": "object", "maxProperties": 64,
+      "propertyNames": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false,
+        "properties": { "bindings": { "$ref": "#/definitions/bindings" } }
+      }
+    },
+    "supports": {
+      "description": "Provider types this repo is tested on, by port.",
+      "type": "object", "maxProperties": 16,
+      "propertyNames": { "$ref": "#/definitions/name" },
+      "additionalProperties": { "type": "array", "uniqueItems": true, "maxItems": 32, "items": { "$ref": "#/definitions/name" } }
+    }
+  },
+  "definitions": {
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+    "option": { "type": ["string", "number", "boolean"], "pattern": "^[^\\u0000]*$", "maxLength": 4096 },
+    "instance": {
+      "type": "object", "required": ["type"], "maxProperties": 32,
+      "propertyNames": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,47}$" },
+      "properties": { "type": { "$ref": "#/definitions/name" } },
+      "additionalProperties": { "$ref": "#/definitions/option" }
+    },
+    "binding": {
+      "description": "An instance name, or a type that resolves to the machine's default instance of that type.",
+      "oneOf": [
+        { "$ref": "#/definitions/name" },
+        {
+          "type": "object", "additionalProperties": false, "required": ["type"],
+          "properties": { "type": { "$ref": "#/definitions/name" } }
+        }
+      ]
+    },
+    "bindings": {
+      "type": "object", "maxProperties": 16,
+      "propertyNames": { "$ref": "#/definitions/name" },
+      "additionalProperties": { "$ref": "#/definitions/binding" }
+    }
+  }
+}

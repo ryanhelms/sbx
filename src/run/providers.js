@@ -47,6 +47,8 @@ import { processAdapter } from './processes.js';
  * @property {string} type
  * @property {'container' | 'native'} workloads
  * @property {string[]} capabilities What an opened runtime of this type can do.
+ * @property {object} [settings] JSON Schema for the options of an instance of this type. No options when absent.
+ * @property {string[]} [locations] Options that say where the engine is. Only machine or private settings set them.
  * @property {(settings?: object) => ContainerRuntime | ProcessRuntime} open
  */
 
@@ -66,6 +68,11 @@ const dockerCapabilities = ['containers', 'networks', 'volumes', 'images', 'publ
 
 runtimeProviders.register({
   type: 'docker', workloads: 'container', capabilities: dockerCapabilities,
+  settings: {
+    type: 'object', additionalProperties: false,
+    properties: { socket: { type: 'string', pattern: '^/[^\\u0000]*$' } },
+  },
+  locations: ['socket'],
   open: ({ socket } = {}) => ({ type: 'docker', capabilities: () => [...dockerCapabilities], ...dockerBackend(socket) }),
 });
 

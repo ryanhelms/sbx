@@ -1,0 +1,172 @@
+import { createHash } from 'node:crypto';
+import { lstat, realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import Ajv from 'ajv';
+import schema from '../../schema/config-v1alpha1.json' with { type: 'json' };
+import { commandName } from '../branding.js';
+import { decodeYaml, toData } from '../compose/yaml.js';
+import { DiscoveryError } from '../errors.js';
+import { isWithin, readText } from '../files.js';
+
+export const settingsVersion = schema.properties.apiVersion.const;
+export const sharedSettings = `.${commandName}/config.yaml`;
+const maxSettingsBytes = 64 * 1024;
+const ajv = new Ajv({ allErrors: true, ownProperties: true, strict: true, strictRequired: false, strictTypes: false });
+const validate = ajv.compile(schema);
+
+const fail = (code, message, location) => { throw new DiscoveryError(code, message, location); };
+const isMap = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+export const own = (object, key) => (isMap(object) && Object.hasOwn(object, key) ? object[key] : undefined);
+
+/** The machine settings file. `XDG_CONFIG_HOME` counts only when absolute, as the XDG rules say. */
+export function machineSettings({ configHome, env = process.env, home = homedir() } = {}) {
+  const base = configHome ?? (isAbsolute(env.XDG_CONFIG_HOME ?? '') ? env.XDG_CONFIG_HOME : join(home, '.config'));
+  return join(base, commandName, 'config.yaml');
+}
+
+function nodeAt(node, path) {
+  for (const key of path) {
+    const next = node?.entries?.get(String(key)) ?? node?.items?.[Number(key)];
+    if (!next) break;
+    node = next;
+  }
+  return node;
+}
+
+const pointer = (path) => path.split('/').slice(1).map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
+
+// The deepest schema error names the field to fix.
+export function schemaLocation(errors, at) {
+  const candidates = errors.filter(({ keyword }) => !['if', 'oneOf', 'anyOf'].includes(keyword))
+    .map(({ keyword, instancePath, params }) => [
+      ...pointer(instancePath), ...[keyword === 'additionalProperties' ? params.additionalProperty : params.propertyName]
+        .filter((property) => property !== undefined),
+    ]);
+  candidates.sort((a, b) => b.length - a.length);
+  return at(...candidates[0] ?? []);
+}
+
+// What each layer may hold. Only the machine and the private file may say where an engine is.
+// Both live outside every checkout, so no file in a repo can define an instance at all.
+function checkLayer(layer, data, at) {
+  if (layer === 'shared' && own(data, 'providers') !== undefined) {
+    fail('PROVIDER_LOCATION', 'Shared repo settings can name a provider instance or type. Only machine or private ' +
+      'settings can define an instance or say where an engine is.', at('providers'));
+  }
+  if (layer !== 'global' && own(data, 'defaults') !== undefined) {
+    fail('SETTINGS_SCOPE', 'Only machine settings can set the default instance of a type.', at('defaults'));
+  }
+  const sets = [[own(data, 'bindings'), ['bindings']], ...Object.entries(isMap(own(data, 'profiles')) ? data.profiles : {})
+    .map(([name, profile]) => [own(profile, 'bindings'), ['profiles', name, 'bindings']])];
+  for (const [bindings, path] of sets) {
+    for (const [port, binding] of Object.entries(isMap(bindings) ? bindings : {})) {
+      const extra = isMap(binding) ? Object.keys(binding).find((key) => key !== 'type') : undefined;
+      if (extra !== undefined) {
+        fail('PROVIDER_LOCATION', 'A binding can only name a provider instance or type. Define the instance and its ' +
+          'location under `providers` in machine or private settings.', at(...path, port, extra));
+      }
+    }
+  }
+}
+
+function parse(layer, file, text) {
+  const document = decodeYaml(text, file, { redactErrors: true });
+  const data = toData(document);
+  const at = (...keys) => {
+    const node = nodeAt(document, keys);
+    return node.keyLocation ?? node.location;
+  };
+  if (own(data, 'apiVersion') !== undefined && own(data, 'apiVersion') !== settingsVersion) {
+    fail('UNSUPPORTED_VERSION', 'This settings API version is unsupported.', at('apiVersion'));
+  }
+  checkLayer(layer, data, at);
+  if (!validate(data)) {
+    fail('INVALID_SETTINGS', `The settings file does not match the ${settingsVersion} schema.`,
+      schemaLocation(validate.errors, at));
+  }
+  return { layer, file, data, at };
+}
+
+async function present(path) {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+// The repo settings file is a regular file at its fixed path inside the tree. A link could point
+// the reader at a file the repo does not hold, so any link on the way is refused.
+async function repoLayer(layer, root, file) {
+  const path = join(root, file);
+  const location = { file, line: 1, column: 1 };
+  if (!await present(path)) return null;
+  let canonical;
+  try {
+    canonical = await realpath(path);
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
+  }
+  if (canonical !== path) {
+    if (canonical && !isWithin(root, canonical)) {
+      fail('PATH_OUTSIDE_TREE', 'A repo settings file must be inside the selected tree.', location);
+    }
+    fail('INVALID_FILE', 'A repo settings file must be a regular file, not a link.', location);
+  }
+  return parse(layer, file, await readText(path, maxSettingsBytes, location));
+}
+
+/**
+ * The private settings of one checkout. They sit beside the machine file, keyed by the tree's real
+ * path, so nothing a repo holds can supply them.
+ */
+export function privateSettings(root, machine) {
+  return join(dirname(machineSettings(machine)), 'trees', createHash('sha256').update(root).digest('hex') + '.yaml');
+}
+
+// Machine-owned files belong to the operator, who may keep them behind a link.
+async function machineLayer(layer, path) {
+  if (!await present(path)) return null;
+  const location = { file: path, line: 1, column: 1 };
+  let canonical;
+  try {
+    canonical = await realpath(path);
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
+    fail('INVALID_FILE', 'The settings file could not be resolved.', location);
+  }
+  return parse(layer, path, await readText(canonical, maxSettingsBytes, location));
+}
+
+/**
+ * Reads the settings files as static data. Nothing else is read: the machine file, the tree's
+ * private file beside it, and one fixed path under the tree. An absent file is an empty layer.
+ * `shared: false` leaves the checkout unread, for cleanup.
+ * @returns {Promise<{global: object | null, shared: object | null, private: object | null, paths: object}>}
+ */
+export async function readSettings({ root, shared = true, ...machine } = {}) {
+  const paths = {
+    global: machineSettings(machine), shared: root && shared ? sharedSettings : null,
+    private: root ? privateSettings(root, machine) : null,
+  };
+  return {
+    paths,
+    global: await machineLayer('global', paths.global),
+    shared: paths.shared ? await repoLayer('shared', root, sharedSettings) : null,
+    private: paths.private ? await machineLayer('private', paths.private) : null,
+  };
+}
+
+const optionSchemas = new WeakMap();
+
+/** Checks an instance's options against the schema its provider type owns. */
+export function optionErrors(provider, options) {
+  if (!optionSchemas.has(provider)) {
+    optionSchemas.set(provider, ajv.compile(provider.settings ?? { type: 'object', additionalProperties: false }));
+  }
+  const check = optionSchemas.get(provider);
+  return check(options) ? null : check.errors;
+}

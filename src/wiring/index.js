@@ -1,0 +1,167 @@
+import { realpath } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { DiscoveryError } from '../errors.js';
+import { requiredCapabilities, runtimeProviders } from '../run/providers.js';
+import { readTree } from '../tree.js';
+import { optionErrors, own, readSettings, schemaLocation } from './settings.js';
+
+// The composition root. It turns settings into the provider each port uses and remembers where
+// every choice came from. Commands ask here for an engine and never name a tool themselves.
+
+/** Highest first. The first layer that binds a port decides it. */
+export const layerOrder = Object.freeze(['flag', 'profile', 'private', 'shared', 'global', 'builtin']);
+
+/** Bindable ports: the one container engine of a run, and native processes beside it. */
+export const ports = Object.freeze({
+  runtime: Object.freeze({ needs: 'containers', default: Object.freeze({ type: 'docker' }) }),
+  processes: Object.freeze({ needs: 'processes', default: Object.freeze({ type: 'native' }) }),
+});
+
+const fail = (code, message, location) => { throw new DiscoveryError(code, message, location); };
+const sourceOf = (layer, location) => ({ layer: layer.layer, ...location });
+const locationOf = ({ file, line, column } = {}) => (file === undefined ? undefined : { file, line, column });
+
+/** The flag layer for commands that take `--docker-socket`. */
+export const engineFlags = (values) => (values['docker-socket'] === undefined ? {} : {
+  runtime: { type: 'docker', options: { socket: values['docker-socket'] }, flag: '--docker-socket' },
+});
+
+// An instance is located when it says where its engine is. A type that needs no location, such
+// as native, is always located.
+export function isLocated(provider, options) {
+  const keys = provider.locations ?? [];
+  return !keys.length || keys.some((key) => options[key] !== undefined);
+}
+
+function readInstances(settings, registry, flags) {
+  const instances = new Map();
+  // A type whose options are all optional has a built-in instance under its own name.
+  for (const type of registry.types()) {
+    if (optionErrors(registry.get(type), {})) continue;
+    instances.set(type, { name: type, type, options: {}, source: { layer: 'builtin' } });
+  }
+  // Only these two layers define instances, and both are machine-owned. The private file replaces a machine
+  // instance of the same name.
+  for (const layer of [settings.global, settings.private]) {
+    for (const [name, { type, ...options }] of Object.entries(layer?.data.providers ?? {})) {
+      const at = (...keys) => layer.at('providers', name, ...keys);
+      const errors = registry.has(type) && optionErrors(registry.get(type), options);
+      if (errors) {
+        fail('INVALID_SETTINGS', `The options of "${name}" do not match the settings of the ${type} provider.`,
+          schemaLocation(errors, at));
+      }
+      instances.set(name, { name, type, options, source: sourceOf(layer, at()) });
+    }
+  }
+  for (const [type, name] of Object.entries(settings.global?.data.defaults ?? {})) {
+    const location = settings.global.at('defaults', type);
+    if (!instances.has(name)) fail('PROVIDER_UNBOUND', `No provider instance is named "${name}".`, location);
+    if (instances.get(name).type !== type) fail('INVALID_SETTINGS', `The instance "${name}" is not of type ${type}.`, location);
+  }
+  for (const { type, options, flag } of Object.values(flags)) {
+    instances.set(type, { name: type, type, options, source: { layer: 'flag', flag } });
+  }
+  return instances;
+}
+
+// Cleanup must work for a tree that is broken or gone, so its path is taken as given.
+const treePath = (tree) => realpath(resolve(tree)).catch((error) => {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return resolve(tree);
+  throw error;
+});
+
+/**
+ * Reads the settings layers for one command. `repo: false` reads nothing inside the tree, for
+ * cleanup commands that must work whatever a checkout holds. The tree's private settings still
+ * apply, because they are kept on the machine.
+ */
+export async function loadWiring(options = {}) {
+  const { tree = process.cwd(), profile, flags = {}, registry = runtimeProviders, repo = true, ...machine } = options;
+  const root = repo ? (await readTree(tree)).root : await treePath(tree);
+  const settings = await readSettings({ root, shared: repo, ...machine });
+  return { root, profile: profile ?? null, flags, registry, settings, instances: readInstances(settings, registry, flags) };
+}
+
+// Every layer's answer for one port, highest first.
+function candidates({ settings, profile, flags }, port) {
+  const files = [settings.private, settings.shared, settings.global].filter(Boolean);
+  const found = [];
+  if (flags[port]) found.push({ binding: flags[port].type, source: { layer: 'flag', flag: flags[port].flag } });
+  for (const layer of profile === null ? [] : files) {
+    const binding = own(own(own(layer.data.profiles, profile), 'bindings'), port);
+    if (binding !== undefined) {
+      const location = layer.at('profiles', profile, 'bindings', port);
+      found.push({ binding, source: { layer: 'profile', profile, within: layer.layer, ...location } });
+    }
+  }
+  for (const layer of files) {
+    const binding = own(layer.data.bindings, port);
+    if (binding !== undefined) found.push({ binding, source: sourceOf(layer, layer.at('bindings', port)) });
+  }
+  found.push({ binding: ports[port].default, source: { layer: 'builtin' } });
+  return found;
+}
+
+/** Resolves one port to an instance, or throws a coded error at the binding that could not be met. */
+export function resolvePort(wiring, port) {
+  const { settings, registry, instances } = wiring;
+  const [{ binding, source }, ...overridden] = candidates(wiring, port);
+  const location = locationOf(source);
+  let name = binding;
+  if (typeof binding !== 'string') {
+    registry.get(binding.type, location);
+    name = own(settings.global?.data.defaults, binding.type) ??
+      (instances.get(binding.type)?.type === binding.type ? binding.type : undefined);
+    if (name === undefined) {
+      fail('PROVIDER_UNBOUND', `No ${binding.type} instance is set up on this machine. Define one under \`providers\` and ` +
+        `name it under \`defaults.${binding.type}\` in machine settings.`, location);
+    }
+  }
+  const instance = instances.get(name);
+  if (!instance) {
+    fail('PROVIDER_UNBOUND', `No provider instance is named "${name}". Define it in machine or private settings.`, location);
+  }
+  const provider = registry.get(instance.type, locationOf(instance.source) ?? location);
+  const capabilities = [...provider.capabilities ?? []];
+  if (!capabilities.includes(ports[port].needs)) {
+    fail('PROVIDER_CAPABILITY', `The ${instance.type} provider "${name}" cannot fill the ${port} port: it lacks ` +
+      `"${ports[port].needs}".`, location);
+  }
+  const supported = own(settings.shared?.data.supports, port);
+  return {
+    port, binding, source, instance, located: isLocated(provider, instance.options), capabilities,
+    ...(supported && { supported: supported.includes(instance.type) }),
+    overridden: overridden.map(({ source: { layer } }) => layer),
+  };
+}
+
+/** Opens an instance. An instance with no location opens nothing, as when no engine was accepted. */
+export function openInstance({ registry }, { type, options }) {
+  const provider = registry.get(type);
+  return isLocated(provider, options) ? provider.open(options) : undefined;
+}
+
+/**
+ * Resolves every port. `flag > profile > private > shared > global > built-in`.
+ * @returns {Promise<{runtime: object, processes: object, wiring: object, open: (port: string) => object | undefined}>}
+ */
+export async function resolveProviders(options) {
+  const wiring = await loadWiring(options);
+  const bound = Object.fromEntries(Object.keys(ports).map((port) => [port, resolvePort(wiring, port)]));
+  return { ...bound, wiring, open: (port) => openInstance(wiring, bound[port].instance) };
+}
+
+/** Fails with `PROVIDER_CAPABILITY` when the plan needs something a bound provider type cannot do. */
+export function checkCapabilities(plan, bound) {
+  const needs = [
+    ...requiredCapabilities(plan).map((need) => ({ ...need, port: 'runtime' })),
+    ...(plan.capabilities?.native ?? []).slice(0, 1)
+      .map(({ id }) => ({ capability: 'processes', workload: id, port: 'processes' })),
+  ];
+  for (const { capability, workload, port } of needs) {
+    const { instance, capabilities } = bound[port];
+    if (capabilities.includes(capability)) continue;
+    fail('PROVIDER_CAPABILITY', `The ${instance.type} provider "${instance.name}" cannot provide "${capability}", which ` +
+      `"${workload}" needs.`, plan.workloads?.find(({ id }) => id === workload)?.location);
+  }
+}

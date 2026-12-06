@@ -1,11 +1,11 @@
 import { lstat } from 'node:fs/promises';
 import { DiscoveryError } from '../errors.js';
 import { defaultGrantStore, defaultRunStore } from '../stores.js';
+import { engineFlags, resolveProviders } from '../wiring/index.js';
 import { checkRun } from './checks.js';
 import { RunError } from './errors.js';
 import { readRunLogins } from './logins.js';
 import { readRunLog } from './logs.js';
-import { runtimeProviders } from './providers.js';
 import { listRuns, runWorkloads } from './runtime.js';
 import { readRunStatus, watchRunEvents } from './status.js';
 import { collectRuns, downRun } from './supervisor.js';
@@ -45,7 +45,11 @@ export async function runCommand(command, values, id, launcher, onReady, write) 
     }
   }
 
-  const engine = values['docker-socket'] === undefined ? undefined : runtimeProviders.get('docker').open({ socket: values['docker-socket'] });
+  // `up` reads the checkout's settings. Cleanup reads only machine-owned files, so a checkout cannot break it.
+  const providers = await resolveProviders({
+    tree: values.tree, profile: values.profile, flags: engineFlags(values), repo: command === 'up',
+  });
+  const engine = providers.open('runtime');
   try {
     if (command === 'up') {
       const stop = new AbortController();
@@ -69,7 +73,7 @@ export async function runCommand(command, values, id, launcher, onReady, write) 
         process.off('SIGTERM', cancel);
       }
     }
-    const cleanup = { ...options, engine, processes: runtimeProviders.get('native').open() };
+    const cleanup = { ...options, engine, processes: providers.open('processes') };
     return command === 'down'
       ? { version: runVersion, ...await downRun(cleanup) }
       : await collectRuns({ ...cleanup, apply: values.apply });

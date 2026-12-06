@@ -4,10 +4,23 @@ import { failures, flag, text } from './options.js';
 const source = { tree: text, compose: text };
 const plan = { ...source, config: text, profile: text };
 
-async function report(values, explain) {
+async function report(values, explain, check) {
   const { compilePlan } = await import('../plan/compiler.js');
   const { planReport } = await import('../plan/report.js');
-  return planReport(await compilePlan(values), explain);
+  const plan = await compilePlan(values);
+  await check?.(plan, values);
+  return planReport(plan, explain);
+}
+
+// `validate` also resolves the providers, so a plan the chosen engine cannot run fails before `up`.
+// A process confined to the tree by Node's permission model cannot see machine settings. It
+// validates the plan alone, since guessing the bindings without that file would mislead.
+async function checkProviders(plan, { tree, profile }) {
+  const { checkCapabilities, resolveProviders } = await import('../wiring/index.js');
+  const bound = await resolveProviders({ tree, profile }).catch((error) => {
+    if (error.code !== 'ERR_ACCESS_DENIED') throw error;
+  });
+  if (bound) checkCapabilities(plan, bound);
 }
 
 export const planCommands = [
@@ -33,7 +46,7 @@ export const planCommands = [
     type: 'validate',
     usage: ['validate [--tree <directory>] [--config <file>] [--profile <name>]'],
     options: plan,
-    execute: ({ values }) => report(values, true),
+    execute: ({ values }) => report(values, true, checkProviders),
     failure: failures.plan,
   },
   {
