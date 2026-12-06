@@ -43,3 +43,96 @@ jobs:
             docker pull "$image"
           done
       - run: node --test test/docker.test.js test/conformance.test.js test/seed.test.js test/seeders.test.js
+
+  podman:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      # The runner's own Podman is older than the 6.2 floor. Fedora 45 carries 6.2, and Podman needs systemd
+      # timers to run health checks, so the tests run in a Fedora container whose first process is systemd.
+      - name: Start Fedora with systemd and Podman
+        run: |
+          set -eu
+          docker build -t sbx-podman - <<'DOCKERFILE'
+          FROM fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+          RUN dnf -y install systemd podman openssl && dnf clean all
+          CMD ["/usr/sbin/init"]
+          DOCKERFILE
+          node_home="$(dirname "$(dirname "$(command -v node)")")"
+          docker run -d --name sbx-podman --privileged --cgroupns=host --tmpfs /run --tmpfs /tmp \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw -v "$node_home:/opt/node:ro" -v "$PWD:/work" sbx-podman
+          for attempt in $(seq 1 60); do
+            state="$(docker exec sbx-podman systemctl is-system-running 2>/dev/null || true)"
+            case "$state" in running|degraded) break ;; esac
+            sleep 1
+          done
+          docker exec sbx-podman systemctl start podman.socket
+          docker exec sbx-podman podman version --format '{{.Server.Version}}'
+          docker exec sbx-podman podman pull docker.io/library/busybox:1.37
+      - run: >
+          docker exec -w /work -e SBX_TEST_PODMAN=1 -e SBX_TEST_PODMAN_SOCKET=/run/podman/podman.sock
+          -e PATH=/opt/node/bin:/usr/sbin:/usr/bin sbx-podman
+          node --test test/podman.test.js test/conformance.test.js
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    env:
+      SBX_TEST_KUBERNETES: '1'
+      SBX_TEST_KUBE_CONTEXT: kind-sbx
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: kind version && kind create cluster --name sbx --wait 180s
+      # sbx never pulls an image, so the cluster's node needs it first.
+      - run: |
+          docker pull busybox:1.37
+          docker save --platform linux/amd64 busybox:1.37 -o "$RUNNER_TEMP/busybox.tar"
+          kind load image-archive "$RUNNER_TEMP/busybox.tar" --name sbx
+      - run: echo "SBX_TEST_KUBECTL=$(command -v kubectl)" >> "$GITHUB_ENV"
+      - run: node --test test/kubernetes.test.js test/conformance.test.js
+
+  frontends:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Install cue, jsonnet and pkl, each checked against a pinned SHA-256
+        run: |
+          set -eu
+          tools="$RUNNER_TEMP/tools"
+          mkdir -p "$tools/cue" "$tools/jsonnet" "$tools/pkl"
+          fetch() { # url, sha256, destination
+            curl -sSL --fail --max-time 300 -o "$3" "$1"
+            echo "$2  $3" | sha256sum --check --quiet
+          }
+          fetch https://github.com/cue-lang/cue/releases/download/v0.18.0/cue_v0.18.0_linux_amd64.tar.gz \
+            6f763cc20c42174344fbead70737714d63a50c3fa7ec71179e67974c4f9c5f81 "$tools/cue.tar.gz"
+          fetch https://github.com/google/go-jsonnet/releases/download/v0.22.0/go-jsonnet_0.22.0_linux_amd64.tar.gz \
+            e87a93ea44e34da92c15636205c7f2240bf3ac92d00ccb855dbb4e7e03ea6941 "$tools/jsonnet.tar.gz"
+          fetch https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-amd64 \
+            acbca9bb4f31139d09e295d03c9fb25f77edf5a74af4e772b56b32dc6dc17c44 "$tools/pkl/pkl"
+          tar -xzf "$tools/cue.tar.gz" -C "$tools/cue" cue
+          tar -xzf "$tools/jsonnet.tar.gz" -C "$tools/jsonnet" jsonnet
+          chmod 755 "$tools/pkl/pkl"
+          {
+            echo "SBX_TEST_CUE=$tools/cue/cue"
+            echo "SBX_TEST_JSONNET=$tools/jsonnet/jsonnet"
+            echo "SBX_TEST_PKL=$tools/pkl/pkl"
+          } >> "$GITHUB_ENV"
+      - run: node --test test/frontends.test.js test/examples.test.js
