@@ -455,6 +455,24 @@ test('a runtime plug-in is selected through settings, and plugin test runs the c
     { code: 'TRUST_PLUGIN' });
 });
 
+test('doctor finds a bound runtime plug-in in the store that --plugin-store names', async (t) => {
+  const box = await sandbox(t);
+  const engine = await runtime(box);
+  t.after(engine.close);
+  await writeFile(join(box.tree, 'compose.yaml'), 'services:\n  lamp:\n    image: busybox:1.37\n');
+  await box.settings('bindings:\n  runtime: sample-runtime\n');
+  const before = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = box.configHome;
+  t.after(() => (before === undefined ? delete process.env.XDG_CONFIG_HOME : (process.env.XDG_CONFIG_HOME = before)));
+
+  const found = await cli('doctor', '--tree', box.tree, '--plugin-store', engine.store);
+  const entry = found.result.prerequisites.find(({ id }) => id === 'sample-runtime');
+  assert.deepEqual([found.exitCode, entry.instance, entry.source.layer, entry.status], [0, 'sample-runtime', 'global', 'ready']);
+  // Another store does not hold the plug-in, so the binding names nothing there.
+  const absent = await cli('doctor', '--tree', box.tree, '--plugin-store', join(box.root, 'nowhere'));
+  assert.deepEqual([absent.exitCode, absent.error.code], [2, 'PROVIDER_UNBOUND']);
+});
+
 test('the core refuses what a hostile runtime plug-in returns', async (t) => {
   const box = await sandbox(t);
   const open = async (mode, options) => {

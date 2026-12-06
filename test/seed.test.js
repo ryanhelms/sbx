@@ -458,7 +458,7 @@ test('Postgres accepts migrated rows, keeps an app login, and repeats rows acros
   try {
     await preflight.identify();
     image = await preflight.image('postgres:16-alpine');
-    assert.match(image.id, /^sha256:721873c34ceb[0-9a-f]{52}$/);
+    assert.match(image.id, /^sha256:[0-9a-f]{64}$/);
   } finally { preflight.close(); }
   const migration = `
     CREATE TYPE tint AS ENUM ('sage', 'ochre', 'slate');

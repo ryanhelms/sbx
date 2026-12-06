@@ -1,12 +1,12 @@
 import { failures, list, text } from './options.js';
 
 const scope = '[--grant-store <directory>] [--tree <directory>]';
-const plan = `${scope} [--config <file>] [--profile <name>]`;
+const plan = `${scope} [--compose <file>]\n      [--config <file>] [--profile <name>]`;
 
 export const trustCommands = [{
   type: 'trust',
   usage: [
-    `trust <review|enroll> ${plan}\n      [--linked-root <directory>]... [--exec-dir <directory>]...`,
+    `trust <review|enroll> ${plan} [--linked-root <directory>]... [--exec-dir <directory>]...`,
     `trust check ${plan}`,
     `trust revoke ${scope}`,
   ],

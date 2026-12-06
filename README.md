@@ -531,6 +531,17 @@ recipe needs a new trust review. A recipe may also describe `ports`, a `probe`,
 `generated` and uses `seeder` to choose the seeder of a seed job. The other
 fields are listed for later use.
 
+`generated` is part of the `compose-local` defaults. It applies only to a
+container that the Compose file declares, in a plan whose `defaults` are
+`compose-local`. A container that the overlay declares, as under
+`source: {kind: overlay}`, gets no generated value from a recipe, and neither
+does any workload under `defaults: explicit`. Declare the key under
+`workload.env` and bind it in the overlay's `environment`, as
+[example 03](examples/03-postgres-seeding/sandbox.yaml) does for
+`POSTGRES_PASSWORD`. `seeder` has no such limit: a seed job takes the seeder of
+the recipe that matches its database image, whichever source declared the
+container.
+
 `recipes` lists the built-in recipes. `recipes --tree <directory>` adds the
 repo's recipes and shows which recipe each image in the source matched.
 
@@ -792,8 +803,9 @@ languages. They compile to the same plan.
 ```cue
 // .sbx/sandbox.cue
 package sandbox
-#Redis: {run: "container", image: "redis:7"}
+#Redis: {run: "container", workload: image: "redis:7"}
 apiVersion: "sandbox/v1alpha1"
+source: kind: "overlay"
 services: {
 	sessions: #Redis
 	jobs:     #Redis
@@ -929,7 +941,7 @@ bindings:
 profiles:
   alt:
     bindings:
-      runtime: docker-alt
+      runtime: docker-alt     # an instance the machine must define
 supports:
   runtime: [docker]
 ```
@@ -1003,15 +1015,15 @@ operator prompts also go to stderr. `sbx --help` prints the usage, and
 | Command | What it does | Example |
 | --- | --- | --- |
 | `inventory [--tree] [--compose]` | Prints what the Compose file declares. It includes literal values, so review the output before sharing it. | `sbx inventory --tree test/fixtures/observatory` |
-| `doctor [--tree] [--config] [--profile] [--docker-socket]` | Compiles the plan and reports its prerequisites. | `sbx doctor --tree test/fixtures/sundial` |
-| `validate [--tree] [--config] [--profile]` | Compiles the plan, checks that the bound providers can run it and prints the explained, redacted plan. | `sbx validate --tree test/fixtures/sundial` |
-| `plan [--explain] [--tree] [--config] [--profile]` | Prints the redacted plan. `--explain` adds the reason for every outcome. It does not resolve providers. | `sbx plan --explain --tree test/fixtures/kiln` |
-| `init [--write] [--tree] [--config] [--profile]` | Prints a draft overlay and the unresolved decisions. `--write` creates `sandbox.yaml`. | `sbx init --tree test/fixtures/kiln` |
+| `doctor [--tree] [--compose] [--config] [--profile] [--docker-socket]` | Compiles the plan and reports its prerequisites. | `sbx doctor --tree test/fixtures/sundial` |
+| `validate [--tree] [--compose] [--config] [--profile]` | Compiles the plan, resolves the bound providers and checks that they can run it, then prints the explained, redacted plan. It contacts no engine. It does read machine settings and hash a program an instance names, so a missing `kubectl` fails here with `PROVIDER_EXECUTABLE`. | `sbx validate --tree test/fixtures/sundial` |
+| `plan [--explain] [--tree] [--compose] [--config] [--profile]` | Prints the redacted plan. `--explain` adds the reason for every outcome. It compiles only: it does not resolve providers, so it succeeds where `validate` fails with a provider code such as `PROVIDER_UNBOUND`, `PROVIDER_EXECUTABLE` or `PROVIDER_CAPABILITY`. | `sbx plan --explain --tree test/fixtures/kiln` |
+| `init [--write] [--tree] [--compose] [--config] [--profile]` | Prints a draft overlay and the unresolved decisions. `--write` creates `sandbox.yaml`. | `sbx init --tree test/fixtures/kiln` |
 | `init --detect [--write] [--tree] [--app] [--env-templates] [--profile] [--docker-socket] [--suggest [--suggest-file]...]` | Drafts a `sandbox/v1alpha2` overlay from detected facts and a scan of the machine. `--write` creates `.sbx/sandbox.yaml`. | `sbx init --detect --tree test/fixtures/detect/worked` |
-| `trust review` and `trust enroll [--grant-store] [--tree] [--config] [--profile] [--linked-root]... [--exec-dir]...` | Reviews the plan's capabilities. Enrolls a grant after a person pastes the review ID. | `sbx trust review --tree "$checkout" --exec-dir "$tool_bin"` |
-| `trust check [--grant-store] [--tree] [--config] [--profile]` | Checks the plan against the grant, without a terminal. | `sbx trust check --tree "$checkout"` |
+| `trust review` and `trust enroll [--grant-store] [--tree] [--compose] [--config] [--profile] [--linked-root]... [--exec-dir]...` | Reviews the plan's capabilities. Enrolls a grant after a person pastes the review ID. | `sbx trust review --tree "$checkout" --exec-dir "$tool_bin"` |
+| `trust check [--grant-store] [--tree] [--compose] [--config] [--profile]` | Checks the plan against the grant, without a terminal. | `sbx trust check --tree "$checkout"` |
 | `trust revoke [--grant-store] [--tree]` | Removes the grant after a typed confirmation. | `sbx trust revoke --tree "$checkout"` |
-| `up [--grant-store] [--run-store] [--tree] [--config] [--profile] [--docker-socket] [--seed <number>]` | Checks the grant, starts the run and supervises it in the foreground. | `sbx up --tree "$checkout" --seed 42` |
+| `up [--grant-store] [--run-store] [--tree] [--compose] [--config] [--profile] [--docker-socket] [--seed <number>]` | Checks the grant, starts the run and supervises it in the foreground. | `sbx up --tree "$checkout" --seed 42` |
 | `ls [--run-store] [--tree \| --all]` | Lists the runs of a tree, or of the whole store. | `sbx ls --all` |
 | `status [<run-id>] [--run-store] [--tree] [--watch]` | Prints the stored and the live summary of a run. `--watch` prints its events as JSON lines. | `sbx status --watch --tree "$checkout"` |
 | `check [<run-id>] [--run-store] [--tree]` | Runs the approved checks of a live run. | `sbx check --tree "$checkout"` |
@@ -1033,7 +1045,7 @@ operator prompts also go to stderr. `sbx --help` prints the usage, and
 | Flag | Commands | Meaning |
 | --- | --- | --- |
 | `--tree <directory>` | All but `plugin` | The exact root. Defaults to the current directory. |
-| `--compose <file>` | `inventory`, `doctor`, `validate`, `plan`, `init`, `trust`, `up` | Chooses one Compose file in the tree. The help lists it for `inventory` only. Naming a Compose source in the overlay as well fails with `INVALID_ARGUMENT`. |
+| `--compose <file>` | `inventory`, `doctor`, `validate`, `plan`, `init`, `trust`, `up` | Chooses one Compose file in the tree. `init --detect` and `trust revoke` do not take it. Naming a Compose source in the overlay as well fails with `INVALID_ARGUMENT`. |
 | `--config <file>` | `doctor`, `validate`, `plan`, `init`, `trust`, `up`, `config render` | Selects the overlay. A relative path resolves against the tree. |
 | `--profile <name>` | `doctor`, `validate`, `plan`, `init`, `trust`, `up`, `providers`, `config explain` | Selects an overlay profile and `profiles.<name>.bindings` in settings. |
 | `--docker-socket <path>` | `doctor`, `init --detect`, `up`, `down`, `gc`, `providers`, `config explain` | An absolute path to a local Docker socket. It is the flag layer of the runtime binding. It always means Docker. |
@@ -2547,7 +2559,9 @@ launcher, policy, and engine.
   can't declare `mount`, `forward` or `scoped-volumes`, and takes no engine
   options. `plugin test` can't run its workload lifecycle.
 - **Recipes apply two fields.** The plan uses `generated` and `seeder`. `ports`,
-  `probe`, `storage` and `connection` are checked and not yet used.
+  `probe`, `storage` and `connection` are checked and not yet used. `generated`
+  reaches only Compose-declared containers under the `compose-local` defaults,
+  not a container the overlay declares. See [Recipes](#recipes).
 - **Listener ownership is a snapshot.** A replaced listener can receive
   forwarded requests for up to two seconds.
 - **Seeding reaches only a container of the run**, over its local socket or

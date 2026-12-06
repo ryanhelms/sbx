@@ -33,7 +33,8 @@ export const planCommands = [
   },
   {
     type: 'doctor',
-    usage: ['doctor [--tree <directory>] [--config <file>] [--profile <name>] [--docker-socket <path>]'],
+    usage: ['doctor [--tree <directory>] [--compose <file>] [--config <file>] [--profile <name>]\n' +
+      '      [--docker-socket <path>]'],
     options: { ...plan, 'docker-socket': text },
     async execute({ values }) {
       const { doctor } = await import('../run/doctor.js');
@@ -44,14 +45,14 @@ export const planCommands = [
   },
   {
     type: 'validate',
-    usage: ['validate [--tree <directory>] [--config <file>] [--profile <name>]'],
+    usage: ['validate [--tree <directory>] [--compose <file>] [--config <file>] [--profile <name>]'],
     options: plan,
     execute: ({ values }) => report(values, true, checkProviders),
     failure: failures.plan,
   },
   {
     type: 'plan',
-    usage: ['plan [--explain] [--tree <directory>] [--config <file>] [--profile <name>]'],
+    usage: ['plan [--explain] [--tree <directory>] [--compose <file>] [--config <file>] [--profile <name>]'],
     options: { ...plan, explain: flag },
     execute: ({ values }) => report(values, values.explain),
     failure: failures.plan,
@@ -59,7 +60,7 @@ export const planCommands = [
   {
     type: 'init',
     usage: [
-      'init [--write] [--tree <directory>] [--config <file>] [--profile <name>]',
+      'init [--write] [--tree <directory>] [--compose <file>] [--config <file>] [--profile <name>]',
       'init --detect [--write] [--tree <directory>] [--app <directory>] [--env-templates] [--profile <name>]\n' +
         '      [--docker-socket <path>] [--suggest [--suggest-file <pattern>]...]',
     ],

@@ -1,10 +1,13 @@
 # Conformance suites
 
-sbx has nine ports. Each port has one suite here. A provider is ready when its suite passes.
+sbx has eleven ports. Ten of them have a suite here, in nine files: the `processes` port shares the
+runtime suite. The agent port has no suite, and `test/agent.test.js` covers it. A provider is ready
+when its suite passes.
 
 | Port | Suite | Registry |
 | --- | --- | --- |
 | Runtime | `runtime.js` | `runtimeProviders` in `src/run/providers.js` |
+| Processes | `runtime.js`, with `workloads: 'native'` | `runtimeProviders` in `src/run/providers.js` |
 | Source reader | `source.js` | `sourceReaders` in `src/sources/index.js` |
 | Recipes | `recipes.js` | `recipeProviders` in `src/recipes/index.js` |
 | Seeder | `seeder.js` | `seeders` in `src/seed/index.js` |
@@ -13,6 +16,7 @@ sbx has nine ports. Each port has one suite here. A provider is ready when its s
 | Secrets | `secrets.js` | `secretSources` in `src/secrets/index.js` |
 | Checks | `checks.js` | `checkRunners` in `src/checks/index.js` |
 | Store | `store.js` | `stores` in `src/store/index.js` |
+| Agent | None. `test/agent.test.js` covers it. | `agentGateways` in `src/agent/index.js` |
 
 The checks of the first five ports live in `src/conformance/`, which ships in the package and does not import
 `node:test`. `sbx plugin test` runs them from there. The files here wrap them for `node:test`.
