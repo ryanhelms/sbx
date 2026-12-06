@@ -16,6 +16,7 @@
       "type": "array", "maxItems": 0
     },
     "overlay": { "description": "The overlay file, or null when the tree has none.", "type": ["string", "null"] },
+    "frontend": { "$ref": "#/definitions/frontend" },
     "profile": {
       "description": "The selected run profile.",
       "type": "object", "additionalProperties": false, "required": ["name", "sourceProfiles", "include", "omit"],
@@ -71,9 +72,25 @@
       "properties": {
         "file": { "type": "string" },
         "line": { "type": "integer", "minimum": 1 },
-        "column": { "type": "integer", "minimum": 1 }
+        "column": { "type": "integer", "minimum": 1 },
+        "path": { "description": "A JSON pointer into the rendered configuration, when a frontend produced it.", "type": "string" }
       }
     },
+    "frontend": {
+      "description": "How the overlay was rendered to JSON. Absent for a YAML or JSON overlay.",
+      "type": "object", "additionalProperties": false, "required": ["type", "file", "sourceSha256", "renderedSha256", "tool"],
+      "properties": {
+        "type": { "type": "string" },
+        "file": { "type": "string" },
+        "sourceSha256": { "$ref": "#/definitions/sha256" },
+        "renderedSha256": { "$ref": "#/definitions/sha256" },
+        "tool": {
+          "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+          "properties": { "path": { "type": "string" }, "sha256": { "$ref": "#/definitions/sha256" } }
+        }
+      }
+    },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "literal": {
       "description": "A fixed value. `type` is the JSON type of the declared value and `domain` the type its field required. The report drops `domain` and replaces `value` with the text [redacted].",
       "type": "object", "additionalProperties": false, "required": ["kind", "type", "value"],

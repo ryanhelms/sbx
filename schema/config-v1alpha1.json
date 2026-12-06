@@ -29,6 +29,12 @@
         "properties": { "bindings": { "$ref": "#/definitions/bindings" } }
       }
     },
+    "tools": {
+      "description": "Evaluator programs for configuration frontends, by frontend type. Machine and private repo settings only.",
+      "type": "object", "maxProperties": 16,
+      "propertyNames": { "$ref": "#/definitions/name" },
+      "additionalProperties": { "$ref": "#/definitions/tool" }
+    },
     "supports": {
       "description": "Provider types this repo is tested on, by port.",
       "type": "object", "maxProperties": 16,
@@ -44,6 +50,11 @@
       "propertyNames": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,47}$" },
       "properties": { "type": { "$ref": "#/definitions/name" } },
       "additionalProperties": { "$ref": "#/definitions/option" }
+    },
+    "tool": {
+      "description": "One program, by absolute path. sbx never searches PATH for it.",
+      "type": "object", "additionalProperties": false, "required": ["path"],
+      "properties": { "path": { "type": "string", "pattern": "^/[^\\u0000]*$", "maxLength": 4096 } }
     },
     "binding": {
       "description": "An instance name, or a type that resolves to the machine's default instance of that type.",

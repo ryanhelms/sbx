@@ -1,0 +1,21 @@
+# The orchard sandbox. The CUE, Jsonnet and Pkl fixtures beside this one render to the same data.
+apiVersion: sandbox/v1alpha1
+source: {kind: overlay}
+inputs:
+  greeting: {type: string, default: hello}
+services:
+  press:
+    run: native
+    argv: [node, serve.js, "${services.press.hostPort}", "${inputs.greeting}"]
+    cwd: .
+    endpoint: {port: auto}
+    probe: {kind: http, url: "${services.press.origin}/ready"}
+    workload: {}
+  scale:
+    run: native
+    argv: [node, serve.js, "${services.scale.hostPort}", "${inputs.greeting}"]
+    cwd: .
+    endpoint: {port: auto}
+    probe: {kind: http, url: "${services.scale.origin}/ready"}
+    workload: {}
+    needs: [press]

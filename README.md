@@ -293,6 +293,107 @@ environment entries take precedence. Use `{replace: true}` to discard the
 file’s contributions and supply any sandbox-only bindings through `addEnv`.
 The compiler does not open these files, dotenv files, or shell environments.
 
+## Writing the overlay in CUE, Jsonnet or Pkl
+
+YAML stays the main format. If you want reuse, types or loops, write the overlay
+in CUE, Jsonnet or Pkl. sbx runs the language's own evaluator to turn the file
+into plain JSON. It then treats that JSON exactly like a YAML overlay: same
+schema, same plan, same approval. The richer language never runs inside the plan.
+
+sbx picks the frontend by file extension. With no `--config`, it looks for
+`sandbox.yaml` at the root, then `.sbx/sandbox.cue`, `.sbx/sandbox.jsonnet` and
+`.sbx/sandbox.pkl`. If more than one exists, it fails with `CONFIG_AMBIGUOUS`.
+The [frontend fixtures](test/fixtures/frontends) hold one sandbox in all four
+languages. They compile to the same plan.
+
+```cue
+// .sbx/sandbox.cue
+package sandbox
+#Redis: {run: "container", image: "redis:7"}
+apiVersion: "sandbox/v1alpha1"
+services: {
+	sessions: #Redis
+	jobs:     #Redis
+}
+```
+
+Values known only at run time still use `${...}` references, in every language.
+
+**Where the evaluator comes from.** Only your machine says where an evaluator
+is. Set it in machine settings, or in the private settings of one checkout:
+
+```yaml
+# ~/.config/sbx/config.yaml
+apiVersion: sbx.config/v1alpha1
+tools:
+  cue: {path: /opt/homebrew/bin/cue}
+  jsonnet: {path: /opt/homebrew/bin/jsonnet}
+  pkl: {path: /opt/homebrew/bin/pkl}
+```
+
+sbx never searches `PATH` and never takes the path from the repo. A `tools`
+block in `.sbx/config.yaml` fails with `SETTINGS_SCOPE`. The evaluator must live
+outside the tree. sbx hashes it before each use.
+
+**What evaluation may not do.** It can't read the clock, random numbers,
+environment variables or the network, and it can't run programs. It reads files
+inside the tree only. The evaluator runs without a shell, with an almost empty
+environment, an empty temporary home, a 20-second limit and a 512 KiB output
+limit. sbx kills its whole process group when a limit is hit. The config file
+must be a regular file inside the tree, at most 512 KiB, and not a link.
+
+| Language | How it runs | Enforced by the evaluator's flags and environment | Enforced by a scan before it runs |
+| --- | --- | --- | --- |
+| CUE (tested with v0.18.0) | `cue export --out json <file>` | No `--inject` or `--inject-vars`, so tags stay unset. `CUE_REGISTRY=none`, so no module is fetched. With no `cue.mod` at the tree root it runs in an empty directory, where only the standard library can be imported. | `@tag`, `@embed` and `@extern` are refused. An import must be the standard library or a package of the module at the tree root. Package directories and their `.cue` files must not be links. `cue.mod/pkg`, `usr` and `gen` are refused. |
+| Jsonnet (tested with go-jsonnet v0.22.0) | `jsonnet -- <file>` | No `--ext-*`, `--tla-*` or `--jpath`, and no `JSONNET_PATH`. So `std.extVar` fails and imports resolve only beside the importing file. | Jsonnet has no flag that confines imports. sbx reads every import of the file and of the files it imports. Each must be a relative path to a regular file inside the tree, with no link on the way. `importbin` is refused. |
+| Pkl (tested with 0.33.1) | `pkl eval --format json --color never --root-dir <tree> --allowed-modules file: --allowed-resources 'file:,prop:pkl\.outputFormat$' --no-cache --no-project --settings pkl:settings --timeout <s> --working-dir <empty dir> <file>` | Modules and `read()` reach only files under the tree, checked after links. `env:`, `prop:`, `https:` and `package:` are refused. No project file, package cache, external reader or user settings is loaded. | `pkl:platform` and `pkl:release` are refused, in the file and in modules it imports by a plain relative path. Pkl loads its standard library whatever the flags say. |
+
+The Pkl scan is the one weak check: a module reached through a glob or an
+escaped string is not scanned. It could report the operating system or the Pkl
+version. It still can't read the environment, files outside the tree or the
+network. Memory is not limited beyond the time limit.
+
+**`sbx config render`** prints the JSON that sbx checks:
+
+```sh
+sbx config render                          # the default overlay
+sbx config render --config .sbx/sandbox.pkl
+```
+
+```json
+{
+  "version": 1,
+  "source": {
+    "file": ".sbx/sandbox.cue",
+    "frontend": "cue",
+    "tool": {"path": "/opt/homebrew/bin/cue", "sha256": "f176…", "version": "0.18.0"}
+  },
+  "config": {"apiVersion": "sandbox/v1alpha1", "services": {}}
+}
+```
+
+For a YAML or JSON overlay, `config` is the parsed file and `frontend` and `tool`
+are `null`. `config render` does not apply the overlay schema. `validate` does.
+An error in rendered JSON names the source file and a JSON pointer, such as
+`{"file": ".sbx/sandbox.cue", "line": 1, "column": 1, "path": "/services/jobs"}`.
+
+**Approval.** Review and approval use only the rendered JSON. The plan gains a
+`frontend` entry, `trust review` shows it, and the grant pins the evaluator's
+path and SHA-256, the SHA-256 of the source file and the SHA-256 of the rendered
+JSON. sbx renders again on every `trust check` and `up`. If the evaluator, the
+source or the output changed, it fails with `TRUST_FRONTEND` until you review
+again. Plans and grants for YAML overlays are unchanged.
+
+| Code | Meaning |
+| --- | --- |
+| `FRONTEND_UNAVAILABLE` | No evaluator is set for this language, or it is missing, not executable or inside the tree. |
+| `FRONTEND_ESCAPE` | The scan refused a construct. The location names the file and line. |
+| `FRONTEND_FAILED` | The evaluator exited with an error. The message carries up to 4 KiB of its stderr. |
+| `FRONTEND_OUTPUT` | The output is not JSON, not UTF-8, too large or too deeply nested. |
+| `FRONTEND_TIMEOUT` | The evaluator ran past the time limit. |
+| `CONFIG_AMBIGUOUS` | The tree holds more than one default overlay file. |
+| `TRUST_FRONTEND` | The evaluator, the source file or the rendered JSON differs from the grant. |
+
 ## Choosing providers
 
 A provider is an outside tool that sbx uses, such as Docker. Settings files pick
@@ -304,9 +405,9 @@ There are three settings files. All use `apiVersion: sbx.config/v1alpha1` and th
 
 | File | Owner | May hold |
 | --- | --- | --- |
-| `~/.config/sbx/config.yaml` (or `$XDG_CONFIG_HOME/sbx/config.yaml`) | Your machine | `providers`, `defaults`, `bindings`, `profiles` |
+| `~/.config/sbx/config.yaml` (or `$XDG_CONFIG_HOME/sbx/config.yaml`) | Your machine | `providers`, `defaults`, `bindings`, `profiles`, `tools` |
 | `.sbx/config.yaml` in the tree | The repo, checked in | `bindings`, `profiles`, `supports` |
-| `~/.config/sbx/trees/<hash>.yaml` | Your machine, for one checkout | `providers`, `bindings`, `profiles` |
+| `~/.config/sbx/trees/<hash>.yaml` | Your machine, for one checkout | `providers`, `bindings`, `profiles`, `tools` |
 
 The private file for a checkout lives beside the machine file, outside every
 checkout. `<hash>` is the SHA-256 of the tree root's real path, in hex.
@@ -399,7 +500,7 @@ accept `--tree`, `--profile` and `--docker-socket`.
 | `PROVIDER_CAPABILITY` | The bound provider can't fill the port, or lacks something the plan needs. |
 | `PROVIDER_LOCATION` | The shared repo file defines an instance, or a binding carries options. |
 | `PROVIDER_REMOTE` | An instance, a flag or a run journal names an engine that is not on this machine. |
-| `SETTINGS_SCOPE` | `defaults` appears outside the machine file. |
+| `SETTINGS_SCOPE` | `defaults` appears outside the machine file, or `tools` appears in the shared repo file. |
 | `INVALID_SETTINGS`, `UNSUPPORTED_VERSION` | A file breaks the schema, or an instance's options break its type's schema. |
 | `SETTING_NOT_FOUND` | `config explain` was given a setting that doesn't exist. |
 

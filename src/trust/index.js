@@ -114,8 +114,11 @@ async function prepareReview(options, authority) {
 
 export async function reviewTrust(options, authority) {
   const { tree, policy, providers, reviewId } = await prepareReview(options, authority);
+  const rendered = policy.capabilities.find(({ kind }) => kind === 'frontend');
   return {
     version, reviewId, tree: tree.root, family: policy.family, launcher: policy.launcher,
+    // Says up front that the configuration under review is an evaluator's output, and which evaluator.
+    ...(rendered && { frontend: { type: rendered.id, ...rendered.scope } }),
     linkedRoots: policy.linkedRoots, executableDirs: policy.executableDirs, grantStore: policy.store.path,
     providers: Object.fromEntries(Object.entries(providers)
       .map(([port, { instance, type, version: release }]) => [port, { type, version: release, instance }])),
