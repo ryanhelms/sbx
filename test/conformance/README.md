@@ -1,6 +1,6 @@
 # Conformance suites
 
-sbx has five ports. Each port has one suite here. A provider is ready when its suite passes.
+sbx has nine ports. Each port has one suite here. A provider is ready when its suite passes.
 
 | Port | Suite | Registry |
 | --- | --- | --- |
@@ -9,6 +9,10 @@ sbx has five ports. Each port has one suite here. A provider is ready when its s
 | Recipes | `recipes.js` | `recipeProviders` in `src/recipes/index.js` |
 | Seeder | `seeder.js` | `seeders` in `src/seed/index.js` |
 | Evidence | `evidence.js` | `evidenceSources` in `src/run/ownership.js` |
+| Images | `images.js` | `imageSources` in `src/images/index.js` |
+| Secrets | `secrets.js` | `secretSources` in `src/secrets/index.js` |
+| Checks | `checks.js` | `checkRunners` in `src/checks/index.js` |
+| Store | `store.js` | `stores` in `src/store/index.js` |
 
 A suite is a function. It takes a name and a factory for your provider, and it registers
 `node:test` tests. `test/conformance.test.js` calls every suite for the built-in providers. Add
@@ -94,3 +98,44 @@ evidenceConformance('freebsd', { source: evidenceSources.get('freebsd') });
 ```
 
 The suite starts a real guarded listener, so it runs only on the platform the source reads.
+
+## Images
+
+```js
+imageConformance('registry', { source: imageSources.get('registry') });
+```
+
+The suite hands the source an engine that holds two images and can only look one up. Any other
+use of the engine fails the test, and so does any network use or process start. A source that
+lists `pull` or `build` skips the two tests that need a missing image to stay missing. The suite
+also checks that a pull or a build the source does not list fails with `PROVIDER_CAPABILITY`.
+
+## Secrets
+
+```js
+secretConformance('vault', { source: secretSources.get('vault') });
+```
+
+The suite passes its own `random` to `open`. The same entropy must give the same values. Its last
+test starts a run on the in-memory `FakeEngine` with your source. It then searches the plan, the
+reports, the grant store and every file of the run store for the values your source made. Only
+the private login file may hold a login. It starts no process.
+
+## Checks
+
+```js
+checkConformance('browser', { runner: checkRunners.get('browser'), cases: browserCases });
+```
+
+`cases` returns the checks to run, each with the `host` it needs and the result to expect. Copy
+`httpCases` or `commandCases` in `checks.js`. Include a case that only the deadline or a size limit
+can end, and a case with `seen()` so the suite can read what the target received.
+
+## Store
+
+```js
+storeConformance('memory', { provider: stores.get('memory') });
+```
+
+The suite opens stores in temporary directories. To test a crash it makes `rename` and `link`
+fail during a save. Pass `crash` when your store publishes a record another way.

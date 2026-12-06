@@ -10,7 +10,7 @@ import {
   sameIdentity, verifyLocation,
 } from './identity.js';
 import { packageHash } from './package.js';
-import { openStore, readGrant, removeGrant, saveGrant } from './store.js';
+import { openGrantStore as openStore, readGrant, removeGrant, saveGrant } from '../store/index.js';
 
 const version = 1;
 const entry = fileURLToPath(new URL(`../../bin/${commandName}.js`, import.meta.url));

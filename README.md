@@ -534,6 +534,27 @@ supports:
 - `--profile <name>` also selects `profiles.<name>.bindings` from the settings files.
   Commands that compile a plan still need the overlay or the source to know that profile.
 
+sbx has ten ports. `providers ls` lists each one with its provider types. Settings
+bind the first two. The others are fixed.
+
+| Port | Provider types | What a provider does |
+| --- | --- | --- |
+| `runtime` | `docker` | Creates, starts, watches and removes containers. |
+| `processes` | `native` | Starts, watches and stops native programs. |
+| `source reader` | `compose`, `overlay`, reader plug-ins | Turns repo files into inventory rows. |
+| `recipe` | `builtin`, `repo` | Supplies safe defaults for known images. |
+| `seeder` | `postgres`, `mysql`, `sqlite` | Fills an empty database with generated rows. |
+| `evidence` | `linux`, `darwin` | Proves that a listener belongs to the run. |
+| `image source` | `preloaded` | Resolves an image reference to the exact ID on the engine. It never pulls. |
+| `secret source` | `generated` | Makes the random test values and test logins of one run. |
+| `check runner` | `http`, `command` | Runs one declared check and answers pass or fail with a code. |
+| `store` | `local-files` | Keeps run records, locks, private files and grants in private directories. |
+
+Pulling and building an image are capabilities an image source must list: `pull`
+and `build`. No built-in source lists either, so images must already be on the
+engine. A plan that names a build shows a `build` row in `trust review`, and a run
+still refuses it.
+
 **Precedence.** Each port is decided by the first layer that binds it:
 command-line flag (`--docker-socket`), profile, private settings for the
 checkout, shared repo settings, machine settings, built-in default. Inside the profile layer the

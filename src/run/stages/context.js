@@ -21,7 +21,7 @@ export function createContext({ plan, executables, run, prepared, log }, options
   const listeners = new Map();
   const seeds = new Map();
   const jobStates = new Map([...jobs].map(([id, { status }]) => [id, { status }]));
-  const values = runtimeValues(plan, workloads, endpoints, listeners, fixtures);
+  const values = runtimeValues(plan, workloads, endpoints, listeners, fixtures, runtime.secrets);
   const passwords = Object.values(values.identities).map(({ password }) => password);
   const redact = (value) => passwords.reduce((text, password) => text.replaceAll(password, '[redacted]'), value);
   const containers = containerLauncher(run, engine, values);

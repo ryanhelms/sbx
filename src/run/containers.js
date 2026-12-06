@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import { imageSource } from '../images/index.js';
 import { RunError } from './errors.js';
 import { runtimeValues, unsupported } from './values.js';
 
@@ -11,7 +12,9 @@ function command(raw, location) {
 }
 
 export function validateContainer(workload) {
-  if (workload.build) unsupported('Container images must already be loaded in the accepted local engine.', workload.location);
+  if (workload.build && !imageSource().capabilities.includes('build')) {
+    unsupported('Container images must already be loaded in the accepted local engine.', workload.location);
+  }
   const keyOf = ({ target, protocol }) => `${target}/${protocol}`;
   const distinct = new Set(workload.ports.map(keyOf));
   if (workload.ports.some(({ target, protocol, bind, published }) => !Number.isInteger(target) ||
@@ -23,7 +26,7 @@ export function validateContainer(workload) {
   command(workload.entrypoint, workload.location);
 }
 
-export function containerLauncher(run, engine, values) {
+export function containerLauncher(run, engine, values, source = imageSource()) {
   const images = new Map();
   const named = new Map();
   let network;
@@ -39,7 +42,7 @@ export function containerLauncher(run, engine, values) {
       for (const { id, image } of workloads) {
         if (images.has(image)) continue;
         try {
-          images.set(image, await engine.image(image));
+          images.set(image, await source.resolve(image, engine));
         } catch (error) {
           if (error instanceof RunError) error.step ??= id;
           throw error;
