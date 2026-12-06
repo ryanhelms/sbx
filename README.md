@@ -587,6 +587,188 @@ installation or policy or invoking tooling directly. Enforcing approval
 against hostile code requires a separate principal or VM that controls the
 launcher, policy, and engine.
 
+## Plug-ins
+
+A plug-in is a separate program that fills one port. sbx starts it, sends it
+JSON-RPC 2.0 requests on stdin and reads its answers on stdout. The core asks
+and the plug-in answers. Only the core reads the repo, writes the journal,
+talks to Docker and decides what is trusted. One port is open to plug-ins
+today: the source reader, which turns repo files into inventory rows.
+
+### Writing a reader
+
+A plug-in is a directory with an `sbx-plugin.yaml` manifest at its top. The
+schema is [`schema/plugin-v1alpha1.json`](schema/plugin-v1alpha1.json).
+
+```yaml
+# procfile-reader/sbx-plugin.yaml
+apiVersion: sbx.plugin/v1alpha1
+name: procfile-reader
+kind: reader
+version: 0.1.0
+command: [node, main.js]
+reads: [Procfile]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The plug-in's name and the provider type it registers. Lowercase letters, digits and hyphens. |
+| `kind` | The port it fills. Only `reader` can be installed today. |
+| `version` | The plug-in's own version, as `major.minor.patch`. |
+| `protocolVersion` | Optional. The protocol it speaks. Defaults to 1, the only version. |
+| `command` | The argv that starts it. No shell runs it and `PATH` is not searched. The first word is a file inside the plug-in directory. The word `node` stands for the Node.js that runs sbx, and the next word is then a script inside the plug-in directory. |
+| `reads` | What a reader needs: up to 16 literal file paths, relative to the tree root. Environment files and Git metadata are refused. |
+
+The program answers two calls. The core reads each file in `reads` itself and
+sends the text, so a reader never gets a file path.
+
+```js
+// procfile-reader/main.js
+import { createInterface } from 'node:readline';
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') {
+    return send({ id, result: { protocolVersion: 1, name: 'procfile-reader', methods: ['read'] } });
+  }
+  if (method === 'read') {
+    const workloads = params.files.Procfile.split('\n').filter(Boolean).map((row, i) => {
+      const [name, ...rest] = row.split(':');
+      return { id: name.trim(), role: 'service', argv: rest.join(':').trim().split(/\s+/),
+        location: { file: 'Procfile', line: i + 1 } };
+    });
+    return send({ id, result: { workloads } });
+  }
+  send({ id, error: { code: -32601, message: 'Unknown method' } });
+});
+```
+
+This example splits commands on spaces to stay short. A real reader would
+handle quoting.
+
+### The protocol
+
+Each message is one line of JSON, ending in a newline. The exchange for the
+reader above looks like this:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"kind":"reader"}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"name":"procfile-reader","methods":["read"]}}
+{"jsonrpc":"2.0","id":2,"method":"read","params":{"files":{"Procfile":"web: node server.js\n"}}}
+{"jsonrpc":"2.0","id":2,"result":{"workloads":[{"id":"web","role":"service","argv":["node","server.js"],"location":{"file":"Procfile","line":1}}]}}
+{"jsonrpc":"2.0","method":"shutdown"}
+```
+
+- `initialize` comes first. The reply names the protocol version, the plug-in
+  and the methods it offers. A version other than 1 is an error, never a guess.
+  The name must match the manifest, and the methods must cover the port.
+- `read` carries `files`, a map from each path in `reads` that exists in the
+  tree to its text. Each file is at most 512 KiB. The reply lists `workloads`.
+  A row has an `id` and a `location` with `file` and `line`, and may have
+  `role` (`service`), `argv`, `image` and a `column`. The file must be one the
+  reader was sent.
+- `shutdown` is a notification, so it has no `id` and gets no reply. sbx then
+  closes stdin and the plug-in should exit.
+- A plug-in only answers. A line that is not a response to a request the core
+  made ends the session. To refuse a request, answer with a JSON-RPC `error`.
+
+Every reply is checked against
+[`schema/plugin-protocol-v1.json`](schema/plugin-protocol-v1.json) before the
+core uses it. A reply with an unknown field is refused. A reader's rows then
+get the same shape check as the built-in readers.
+
+A plug-in runs with these limits:
+
+| Limit | Value |
+| --- | --- |
+| Time to answer `initialize` | 5 seconds |
+| Time to answer any other call | 10 seconds |
+| Time to exit after `shutdown` | 1 second |
+| One reply line | 1 MiB |
+| All stdout in one session | 8 MiB |
+| stderr kept | 64 KiB. The rest is read and dropped. stderr is never parsed. |
+| Plug-in directory | 512 files, 16 MiB, 8 levels deep, regular files only |
+
+The process gets a fixed environment (`PATH=/usr/bin:/bin`, `LANG=C`, and
+`HOME` and `TMPDIR` set to its working directory) and nothing from your shell.
+Its working directory is a new, empty, private directory, which sbx removes
+afterwards. It runs in its own process group. When the session ends for any
+reason, sbx kills the whole group. A plug-in that hangs, crashes or breaks a
+limit fails its step with one of these codes, and cleanup still runs.
+
+| Code | Cause |
+| --- | --- |
+| `PLUGIN_TIMEOUT` | No answer in time. |
+| `PLUGIN_PROTOCOL` | A line that is not JSON, not a response, or answers no request. A missing port method. |
+| `PLUGIN_VERSION` | Another protocol version, in the manifest or in `initialize`. |
+| `PLUGIN_RESPONSE` | A reply that does not match its schema or its request. |
+| `PLUGIN_ERROR` | The plug-in answered with a JSON-RPC error. |
+| `PLUGIN_LIMIT` | A reply line or the total output is too large. |
+| `PLUGIN_EXITED` | The plug-in exited before sbx closed it. |
+| `PLUGIN_START` | The program could not be started. |
+| `PLUGIN_ABORTED` | The command was cancelled. |
+| `PLUGIN_CHANGED` | The installed files differ from the install record. |
+| `PLUGIN_INVALID` | The directory or manifest breaks a rule above. |
+| `PLUGIN_UNSUPPORTED` | The kind has no port open to plug-ins yet. |
+| `PLUGIN_NOT_INSTALLED`, `PLUGIN_EXISTS`, `PLUGIN_STORE` | The store has no such plug-in, already has one by that name, or is not a safe directory. |
+| `TRUST_PLUGIN` | The installed version is not the one the grant approved. |
+
+A plug-in is not confined by the operating system. It runs as your user, like
+a native workload. Read a plug-in before you add it.
+
+### Installing and using a plug-in
+
+```sh
+sbx plugin add ./procfile-reader     # copies it and records its version and SHA-256
+sbx plugin ls
+sbx plugin test procfile-reader      # starts it and runs the generic checks
+sbx plugin remove procfile-reader
+```
+
+Only the machine installs a plug-in. `plugin add` copies the directory into
+the plug-in store, which is `~/.config/sbx/plugins` or
+`$XDG_CONFIG_HOME/sbx/plugins`. Pass `--plugin-store <directory>` to use
+another store, on the plug-in commands and on `plan`, `validate`, `init`,
+`doctor`, `trust` and `up`. The store must be writable by you alone and must
+sit outside the checkout. Adding a name that is already installed is refused,
+so remove the old version first.
+
+`plugin add` records one SHA-256 over the whole directory: every directory
+name and every file's path, mode and bytes. sbx hashes the installed copy
+again before every start. If any file differs, the plug-in does not start and
+the command fails with `PLUGIN_CHANGED`.
+
+`plugin test` checks the hash, starts the plug-in, completes `initialize`,
+sends an unknown method and expects an error, reads the same empty files twice
+and expects the same answer, and expects a clean exit after `shutdown`. It
+exits 1 when a check fails. Port conformance suites will run here too. Until
+then the result says `"conformance": "unavailable"`.
+
+A repo asks for a reader by name in its overlay. It cannot install one.
+
+```yaml
+apiVersion: sandbox/v1alpha1
+source: { kind: plugin, reader: procfile-reader }
+services:
+  web: { run: native, argv: [node, server.js] }
+```
+
+If the machine has no reader by that name, planning stops with
+`PLUGIN_NOT_INSTALLED`. The rows a reader returns are inventory, like Compose
+rows. They go through the same planner, approval and cleanup. The overlay
+still decides how each workload runs, and a native workload still takes its
+`argv` from the overlay.
+
+### Plug-ins and trust
+
+`trust review` lists each plug-in the plan uses as a `plugin` capability with
+its kind, version, directory SHA-256 and the files it reads. Enrollment pins
+those values in the grant. Under `trust check` and `up`, sbx starts a plug-in
+only when its installed version and hash match the grant. A different version
+fails with `TRUST_PLUGIN` before the plug-in runs, and you review again.
+`trust review` itself starts the installed reader, because the plan depends on
+its rows. Grants for plans that use no plug-in are unchanged.
+
 ## Run journals and cleanup
 
 The default run directory is `~/.sbx-runs`. An approved `up` creates it if

@@ -14,7 +14,7 @@ const managedEnv = new Set(['HOME', 'TMPDIR', 'TMP', 'TEMP', 'SBX_RUN_ID', 'SBX_
 // Publishing and restoring replace each output as a whole, so an output must not hold anything the run reads.
 function protectSources(plan, root, workloads, builds) {
   const sources = [
-    plan.overlay, plan.inventory.source.path,
+    plan.overlay, plan.inventory.source.path, ...plan.inventory.source.files ?? [],
     ...plan.instance.listeners.flatMap(({ tls }) => tls === 'off' || tls.provider ? [] : Object.values(tls)),
     ...Object.values(plan.inputs).filter(({ type }) => type === 'file').flatMap(({ default: path, values }) => [path, ...values]),
     ...workloads.flatMap(({ watch, environmentFiles }) => [...watch ?? [], ...(environmentFiles ?? []).map(({ path }) => path)]),

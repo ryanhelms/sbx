@@ -5,7 +5,7 @@ import { deny, digest, outsideCheckouts, resolveExecutable } from './identity.js
 
 const denialCodes = {
   frontend: 'TRUST_FRONTEND', seed: 'TRUST_SEED', image: 'TRUST_IMAGE', mount: 'TRUST_MOUNT', build: 'TRUST_BUILD', path: 'TRUST_PATH', input: 'TRUST_INPUT',
-  executable: 'TRUST_EXECUTABLE', network: 'TRUST_NETWORK', alias: 'TRUST_NETWORK',
+  executable: 'TRUST_EXECUTABLE', plugin: 'TRUST_PLUGIN', network: 'TRUST_NETWORK', alias: 'TRUST_NETWORK',
   publication: 'TRUST_NETWORK', endpoint: 'TRUST_NETWORK', listener: 'TRUST_NETWORK', route: 'TRUST_NETWORK',
 };
 
@@ -61,6 +61,12 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
   add('lifetime', null, {
     ttlSeconds: plan.instance.ttlSeconds, expireWhenTreeVanishes: plan.instance.expireWhenTreeVanishes,
   });
+
+  // A plug-in the plan uses is pinned by version and by the hash of its whole directory.
+  const { source } = plan.inventory;
+  if (source.kind === 'plugin') {
+    add('plugin', source.reader, { kind: 'reader', version: source.version, sha256: source.sha256, reads: source.reads });
+  }
 
   for (const id of plan.identities ?? []) add('identity', id, { domain: 'example.test' });
 
@@ -175,6 +181,12 @@ export function requireCapabilities(requests, approved) {
       deny(denialCodes[kind] ?? 'TRUST_CAPABILITY', `The ${kind} capability is outside the approved grant.`, location);
     }
   }
+}
+
+/** The plug-in versions a grant approved, as the plug-in host takes them. */
+export function approvedPlugins(capabilities) {
+  return capabilities.filter(({ kind }) => kind === 'plugin')
+    .map(({ id, scope: { version, sha256 } }) => ({ name: id, version, sha256 }));
 }
 
 export function summarizeCapabilities(capabilities) {

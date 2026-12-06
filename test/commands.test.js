@@ -14,7 +14,7 @@ import { RunError } from '../src/run/errors.js';
 const project = fileURLToPath(new URL('../', import.meta.url));
 const bin = join(project, 'bin', 'sbx.js');
 const names = ['inventory', 'doctor', 'validate', 'plan', 'init', 'trust', 'up', 'ls', 'status', 'check', 'logins', 'logs', 'down', 'gc',
-  'recipes', 'providers', 'config', 'detect'];
+  'recipes', 'providers', 'config', 'detect', 'plugin'];
 
 const help = `Usage:
   sbx inventory [--tree <directory>] [--compose <file>]
@@ -41,8 +41,13 @@ const help = `Usage:
   sbx config explain [<setting>] [--tree <directory>] [--profile <name>] [--docker-socket <path>]
   sbx config render [--tree <directory>] [--config <file>]
   sbx detect [--tree <directory>] [--app <directory>]
+  sbx plugin add <directory> [--plugin-store <directory>]
+  sbx plugin ls [--plugin-store <directory>]
+  sbx plugin remove <name> [--plugin-store <directory>]
+  sbx plugin test <name> [--plugin-store <directory>]
 
 Grant store defaults to ~/.sbx-grants. Run store defaults to ~/.sbx-runs.
+Plug-in store defaults to ~/.config/sbx/plugins. Commands that compile a plan also take --plugin-store.
 Use sbx ls to find the run ID when several runs match a tree.
 Command results use versioned JSON. Errors and progress go to stderr.`;
 
@@ -59,7 +64,7 @@ async function run(registry, ...argv) {
 test('the registry lists the built-in commands, each with its own flags, usage and execution', () => {
   assert.deepEqual(commands.list().map(({ type }) => type), names);
   assert.deepEqual(commands.types(), [...names].sort());
-  assert.equal(builtinCommands.length, 18);
+  assert.equal(builtinCommands.length, 19);
   const fallbacks = Object.values(failures);
   for (const command of commands.list()) {
     assert.equal(commands.get(command.type), command);
@@ -73,6 +78,8 @@ test('the registry lists the built-in commands, each with its own flags, usage a
   const fallback = (type) => commands.get(type).failure.code;
   for (const type of ['inventory', 'detect']) assert.equal(fallback(type), 'DISCOVERY_FAILED');
   assert.equal(fallback('trust'), 'TRUST_FAILED');
+  assert.equal(fallback('plugin'), 'PLUGIN_FAILED');
+  assert.deepEqual(commands.get('plugin').actions, ['add', 'ls', 'remove', 'test']);
   for (const type of ['up', 'ls', 'status', 'logs', 'logins', 'check', 'down', 'gc']) assert.equal(fallback(type), 'RUN_FAILED');
   for (const type of ['doctor', 'validate', 'plan', 'init', 'recipes', 'providers', 'config']) assert.equal(fallback(type), 'PLAN_FAILED');
   assert.deepEqual(Object.keys(commands.get('recipes').options), ['tree']);

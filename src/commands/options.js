@@ -10,4 +10,5 @@ export const failures = {
   trust: { code: 'TRUST_FAILED', message: 'Could not complete the trust operation.' },
   run: { code: 'RUN_FAILED', message: 'Could not complete the run operation.' },
   plan: { code: 'PLAN_FAILED', message: 'Could not complete plan compilation.' },
+  plugin: { code: 'PLUGIN_FAILED', message: 'Could not complete the plug-in operation.' },
 };

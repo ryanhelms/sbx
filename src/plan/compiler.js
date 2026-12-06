@@ -49,10 +49,15 @@ function capabilities(plan) {
   return scopes;
 }
 
-export async function compilePlan({ tree = process.cwd(), compose, config: requestedConfig, profile, draft = false } = {}) {
+// `plugins` says where reader plug-ins come from: `{ store, pins, roots }`. A command passes its
+// `--plugin-store` flag, and the trust preflight adds the versions the grant approved.
+export async function compilePlan({
+  tree = process.cwd(), compose, config: requestedConfig, profile, draft = false, 'plugin-store': pluginStore,
+  plugins = { store: pluginStore },
+} = {}) {
   const workspace = await readTree(tree);
   const config = await readOverlay(workspace.root, requestedConfig);
-  const [inventory, origins] = await createInventory(workspace, config, compose);
+  const [inventory, origins] = await createInventory(workspace, config, compose, plugins);
   const defaults = config.data.defaults ?? (inventory.source.kind === 'compose' ? 'compose-local' : 'explicit');
   const { selected, profiles } = planProfiles(config, inventory, profile);
   const issues = [];
@@ -113,7 +118,8 @@ export async function compilePlan({ tree = process.cwd(), compose, config: reque
 
 export async function initOverlay(options, write) {
   const { inventory, defaults, issues } = await compilePlan({ ...options, draft: true });
-  const source = inventory.source.kind === 'compose' ? { kind: 'compose', path: inventory.source.path } : { kind: 'overlay' };
+  const { kind, path, reader } = inventory.source;
+  const source = kind === 'compose' ? { kind, path } : kind === 'plugin' ? { kind, reader } : { kind: 'overlay' };
   const overlay = { apiVersion, source, defaults };
   if (write) {
     const location = { file: defaultConfig, line: 1, column: 1 };

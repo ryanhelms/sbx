@@ -1,5 +1,6 @@
 import { readCompose } from '../compose/reader.js';
 import { DiscoveryError } from '../errors.js';
+import { pluginSourceReader } from '../plugins/reader.js';
 import { createRegistry } from '../providers/registry.js';
 
 // Extension point 1: a source reader turns repo files into neutral inventory rows. The planner asks
@@ -26,6 +27,8 @@ function checkShape(result, type) {
 
 export async function readSource(root, request = {}, options) {
   const type = request.kind ?? 'compose';
-  const reader = sourceReaders.get(type, request.location);
+  // A reader plug-in is a type the machine installed. The overlay asks for it by name.
+  const reader = type === 'plugin' ? await pluginSourceReader(root, request, options?.plugins)
+    : sourceReaders.get(type, request.location);
   return checkShape(await reader.read(root, request, options), type);
 }

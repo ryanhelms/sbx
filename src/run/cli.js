@@ -56,7 +56,10 @@ export async function runCommand(command, values, id, launcher, onReady, write) 
   process.on('SIGTERM', cancel);
   try {
     let reported = false;
-    const authority = { launcher, grantStore: values['grant-store'] ?? defaultGrantStore(), providers: providers.records };
+    const authority = {
+      launcher, grantStore: values['grant-store'] ?? defaultGrantStore(), providers: providers.records,
+      pluginStore: values['plugin-store'],
+    };
     const { record, issues } = await runWorkloads(values, authority, {
       ...options, engine, processes: providers.open('processes'), createStore: values['run-store'] === undefined,
       signal: stop.signal, onReady: (result) => { reported = true; onReady(result); },

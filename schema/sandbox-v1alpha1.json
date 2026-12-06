@@ -10,9 +10,18 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["kind"],
-      "properties": { "kind": { "enum": ["compose", "overlay"] }, "path": { "$ref": "#/definitions/text" } },
+      "properties": {
+        "kind": { "enum": ["compose", "overlay", "plugin"] },
+        "path": { "$ref": "#/definitions/text" },
+        "reader": { "description": "The installed reader plug-in to use when `kind` is `plugin`.", "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" }
+      },
       "if": { "properties": { "kind": { "const": "overlay" } } },
-      "then": { "not": { "required": ["path"] } }
+      "then": { "not": { "required": ["path"] } },
+      "allOf": [{
+        "if": { "properties": { "kind": { "const": "plugin" } } },
+        "then": { "required": ["reader"], "not": { "required": ["path"] } },
+        "else": { "not": { "required": ["reader"] } }
+      }]
     },
     "defaults": { "enum": ["compose-local", "explicit"] },
     "services": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/service" } },
