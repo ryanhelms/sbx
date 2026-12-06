@@ -23,8 +23,8 @@ const run = (command) => ({
 export const runCommands = [
   {
     type: 'up',
-    usage: ['up [--grant-store <directory>] [--run-store <directory>] [--tree <directory>] [--config <file>]\n' +
-      '      [--profile <name>] [--docker-socket <path>] [--seed <number>]'],
+    usage: ['up [--grant-store <directory>] [--run-store <directory>] [--tree <directory>] [--compose <file>]\n' +
+      '      [--config <file>] [--profile <name>] [--docker-socket <path>] [--seed <number>]'],
     options: {
       'grant-store': text, 'plugin-store': text, ...store, compose: text, config: text, profile: text, ...engine, seed: text,
     },

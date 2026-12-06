@@ -28,7 +28,8 @@ cp examples/06-kubernetes-profile/machine-config.example.yaml ~/.config/sbx/conf
 ## Commands
 
 `validate`, `plan`, `providers ls` and `config explain` contact no cluster. `validate` and `trust review` do
-hash the `kubectl` file, so its path must exist. They never start it.
+hash the `kubectl` file, so its path must exist. They never start it. `plan` only compiles the overlay. It
+resolves no provider, so `plan --profile k8s` succeeds even when the `kubectl` path does not exist.
 
 ```sh
 ./bin/sbx.js validate --tree examples/06-kubernetes-profile
@@ -53,6 +54,7 @@ Errors you may meet:
 
 - `PROVIDER_UNBOUND` with `--profile k8s`: the machine has no `defaults.kubernetes`.
 - `PROVIDER_EXECUTABLE` from `validate --profile k8s`: the `kubectl` path in machine settings does not exist.
+  `plan --profile k8s` does not report it.
 - `ENGINE_KUBECTL` from `providers test`: the same, found when it tries to start `kubectl`.
 
 ## Running it

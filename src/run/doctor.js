@@ -20,7 +20,9 @@ export async function doctor(options) {
     });
   }
   if (plan.capabilities.containers.length) {
-    const providers = await resolveProviders({ tree: options.tree, profile: options.profile, flags: engineFlags(options) });
+    const providers = await resolveProviders({
+      tree: options.tree, profile: options.profile, flags: engineFlags(options), pluginStore: options['plugin-store'],
+    });
     const { instance, source } = providers.runtime;
     // Settings add the instance and the layer that chose it. A flag or the built-in default reports as before.
     const entry = { id: instance.type, ...(!['flag', 'builtin'].includes(source.layer) && { instance: instance.name, source }) };
