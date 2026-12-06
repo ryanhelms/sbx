@@ -72,6 +72,12 @@ and capability requests. Literal environment values, input values, and
 command arguments are redacted in both commands. `inventory` includes literal
 values and unresolved expressions as written in Compose, so review its output
 before sharing. Invalid input exits 2 and reports a stable error code on stderr.
+
+The plan format is published at [`schema/plan-v1.json`](schema/plan-v1.json).
+The schema covers the plan the compiler returns and the redacted report that
+`plan` and `validate` print. Every plan field is listed there, so a tool that
+reads the JSON can check it first.
+
 `init` prints a draft overlay and any unresolved decisions. `init --write`
 creates `sandbox.yaml` without overwriting an existing file.
 

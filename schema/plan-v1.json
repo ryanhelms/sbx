@@ -1,0 +1,503 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://sbx.invalid/schema/plan-v1.json",
+  "title": "sbx plan, version 1",
+  "description": "The compiled plan as JSON. This schema covers two outputs. The first is the plan that compilePlan() returns, which every command reads. The second is the redacted report that `sbx plan` and `sbx validate` print. The root accepts both. `#/definitions/compiled` accepts only the compiled plan and `#/definitions/report` accepts only the report. The report omits `issues`, omits `inventory` unless it explains, and omits the workload fields `origin`, `argvData` and `outputValues`. It replaces every literal with the text [redacted] and gives each workload output as its compiled value. The draft that `sbx init` reads is not covered.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "valid", "defaults", "overlay", "profile", "workloads", "inputs", "instance", "routes", "checks", "jobs", "capabilities"],
+  "properties": {
+    "version": { "const": 1 },
+    "valid": { "const": true },
+    "inventory": { "$ref": "#/definitions/inventory" },
+    "defaults": { "enum": ["compose-local", "explicit"] },
+    "issues": {
+      "description": "Gaps in workload or environment coverage. A compiled plan has none: compilation fails instead.",
+      "type": "array", "maxItems": 0
+    },
+    "overlay": { "description": "The overlay file, or null when the tree has none.", "type": ["string", "null"] },
+    "profile": {
+      "description": "The selected run profile.",
+      "type": "object", "additionalProperties": false, "required": ["name", "sourceProfiles", "include", "omit"],
+      "properties": {
+        "name": { "type": ["string", "null"] },
+        "sourceProfiles": { "$ref": "#/definitions/strings" },
+        "include": { "$ref": "#/definitions/strings" },
+        "omit": { "$ref": "#/definitions/strings" }
+      }
+    },
+    "workloads": { "type": "array", "items": { "$ref": "#/definitions/workload" } },
+    "inputs": { "type": "object", "additionalProperties": { "$ref": "#/definitions/input" } },
+    "instance": {
+      "type": "object", "additionalProperties": false, "required": ["listeners"],
+      "properties": {
+        "ttlSeconds": { "type": "integer", "minimum": 1 },
+        "expireWhenTreeVanishes": { "type": "boolean" },
+        "listeners": { "type": "array", "items": { "$ref": "#/definitions/listener" } }
+      }
+    },
+    "routes": { "type": "array", "items": { "$ref": "#/definitions/route" } },
+    "checks": { "type": "array", "items": { "$ref": "#/definitions/check" } },
+    "jobs": { "type": "array", "items": { "$ref": "#/definitions/job" } },
+    "identities": { "description": "Sorted identity IDs. Absent when the overlay declares none.", "allOf": [{ "$ref": "#/definitions/strings" }, { "minItems": 1 }] },
+    "capabilities": { "$ref": "#/definitions/capabilities" }
+  },
+  "definitions": {
+    "compiled": {
+      "description": "The plan that compilePlan() returns.",
+      "allOf": [
+        { "$ref": "#" },
+        { "required": ["inventory", "issues"], "properties": { "workloads": { "items": { "required": ["origin"] } } } }
+      ]
+    },
+    "report": {
+      "description": "The redacted report that `sbx plan` and `sbx validate` print. `sbx validate` and `sbx plan --explain` include the inventory.",
+      "allOf": [
+        { "$ref": "#" },
+        {
+          "not": { "required": ["issues"] },
+          "properties": {
+            "workloads": { "items": { "not": { "anyOf": [{ "required": ["origin"] }, { "required": ["argvData"] }, { "required": ["outputValues"] }] } } }
+          }
+        }
+      ]
+    },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "scalar": { "type": ["string", "number", "boolean"] },
+    "valueType": { "enum": ["string", "number", "boolean", "file", "port", "url"] },
+    "location": {
+      "description": "Where a row was declared. The file is relative to the tree, or absolute for an overlay outside it.",
+      "type": "object", "additionalProperties": false, "required": ["file", "line", "column"],
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "literal": {
+      "description": "A fixed value. `type` is the JSON type of the declared value and `domain` the type its field required. The report drops `domain` and replaces `value` with the text [redacted].",
+      "type": "object", "additionalProperties": false, "required": ["kind", "type", "value"],
+      "properties": {
+        "kind": { "const": "literal" },
+        "type": { "enum": ["string", "number", "boolean"] },
+        "domain": { "$ref": "#/definitions/valueType" },
+        "value": { "$ref": "#/definitions/scalar" }
+      }
+    },
+    "reference": {
+      "description": "One reference such as ${services.api.origin}. `type` is how the resolved value is represented and `domain` its declared type. A whole value carries `kind`. A template part does not.",
+      "type": "object", "additionalProperties": false, "required": ["path", "namespace", "field", "phase", "type", "domain"],
+      "properties": {
+        "kind": { "const": "reference" },
+        "path": { "type": "string" },
+        "namespace": { "enum": ["inputs", "env", "fixture", "services", "listeners", "identities"] },
+        "target": { "description": "The workload, listener or identity that provides the value.", "type": "string" },
+        "field": { "type": "string" },
+        "phase": { "enum": ["input", "identity", "environment", "fixture", "listener", "output", "hostEndpoint", "containerEndpoint"] },
+        "type": { "enum": ["string", "number", "boolean"] },
+        "domain": { "$ref": "#/definitions/valueType" }
+      }
+    },
+    "template": {
+      "description": "Text with references in it. The report replaces each text part with [redacted].",
+      "type": "object", "additionalProperties": false, "required": ["kind", "type", "parts"],
+      "properties": {
+        "kind": { "const": "template" },
+        "type": { "const": "string" },
+        "domain": { "$ref": "#/definitions/valueType" },
+        "parts": {
+          "type": "array", "minItems": 2,
+          "items": { "anyOf": [{ "type": "string" }, { "allOf": [{ "$ref": "#/definitions/reference" }, { "not": { "required": ["kind"] } }] }] }
+        }
+      }
+    },
+    "generated": {
+      "description": "A random test value made for each run. Rows with the same `id` share one value.",
+      "type": "object", "additionalProperties": false, "required": ["kind", "type", "id", "bytes", "encoding"],
+      "properties": {
+        "kind": { "const": "generated" },
+        "type": { "const": "string" },
+        "id": { "type": "string" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "encoding": { "enum": ["hex", "base64", "base64url"] }
+      }
+    },
+    "value": {
+      "description": "A compiled value. `kind` selects the form.",
+      "oneOf": [
+        { "$ref": "#/definitions/literal" },
+        { "allOf": [{ "$ref": "#/definitions/reference" }, { "required": ["kind"] }] },
+        { "$ref": "#/definitions/template" },
+        { "$ref": "#/definitions/generated" }
+      ]
+    },
+    "values": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/value" } },
+    "command": {
+      "description": "A command. A source command is text or a list of text. A compiled argv is a list of values. The report gives a workload's compiled argv under `argv`.",
+      "anyOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/value" }] } }
+      ]
+    },
+    "port": { "description": "A fixed or input-chosen port, or auto for one the run allocates.", "anyOf": [{ "const": "auto" }, { "$ref": "#/definitions/value" }] },
+    "edge": {
+      "description": "A dependency on another workload. `effectiveTarget` names the replacement when the target is a fake.",
+      "type": "object", "additionalProperties": false, "required": ["target", "condition", "required", "restart", "location"],
+      "properties": {
+        "target": { "type": "string" },
+        "condition": { "type": "string" },
+        "required": { "type": ["boolean", "string"] },
+        "restart": { "type": ["boolean", "string"] },
+        "effectiveTarget": { "type": "string" },
+        "location": { "$ref": "#/definitions/location" }
+      }
+    },
+    "edges": { "type": "array", "items": { "$ref": "#/definitions/edge" } },
+    "publication": {
+      "description": "A container port published on a loopback host address.",
+      "type": "object", "additionalProperties": false, "required": ["target", "protocol", "bind", "published", "location"],
+      "properties": {
+        "target": { "type": ["integer", "string"] },
+        "protocol": { "type": "string" },
+        "appProtocol": { "type": "string" },
+        "name": { "type": "string" },
+        "bind": { "type": "string" },
+        "published": { "const": "auto" },
+        "location": { "$ref": "#/definitions/location" }
+      }
+    },
+    "mount": {
+      "description": "A run-owned named volume.",
+      "type": "object", "additionalProperties": false, "required": ["kind", "source", "target", "lifetime", "location"],
+      "properties": {
+        "kind": { "const": "volume" },
+        "source": { "type": "string" },
+        "target": { "type": "string" },
+        "readOnly": { "type": "boolean" },
+        "noCopy": { "type": "boolean" },
+        "lifetime": { "const": "run" },
+        "location": { "$ref": "#/definitions/location" }
+      }
+    },
+    "build": {
+      "type": "object", "additionalProperties": false, "required": ["context"],
+      "properties": { "context": { "type": "string" }, "dockerfile": { "type": "string" } }
+    },
+    "endpoint": {
+      "description": "Where a native workload listens.",
+      "type": "object", "additionalProperties": false, "required": ["bind", "scheme", "protocol", "port"],
+      "properties": {
+        "bind": { "enum": ["127.0.0.1", "::1"] },
+        "scheme": { "enum": ["http", "https"] },
+        "protocol": { "enum": ["tcp", "udp"] },
+        "port": { "$ref": "#/definitions/port" }
+      }
+    },
+    "probe": {
+      "description": "A readiness test. An overlay probe has `kind`. A probe read from the source keeps the source's own fields, such as a Compose `test` and its timings, so other fields are allowed.",
+      "type": "object",
+      "properties": {
+        "kind": { "enum": ["http", "tcp", "argv"] },
+        "url": { "$ref": "#/definitions/value" },
+        "argv": { "$ref": "#/definitions/command" },
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "test": { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/strings" }] }
+      }
+    },
+    "decision": {
+      "description": "What happens to one environment key, and the rule that decided it. A dropped key has no value.",
+      "type": "object", "additionalProperties": false, "required": ["key", "action", "location", "origin", "rule"],
+      "properties": {
+        "key": { "type": "string" },
+        "action": { "enum": ["keep", "bind", "generate", "drop"] },
+        "location": { "$ref": "#/definitions/location" },
+        "origin": {
+          "description": "Where the key came from. Source readers add their own fields.",
+          "type": "object", "required": ["kind"],
+          "properties": { "kind": { "type": "string" } }
+        },
+        "rule": {
+          "type": "object", "additionalProperties": false, "required": ["priority", "location"],
+          "properties": {
+            "priority": { "enum": ["exact", "group", "default"] },
+            "group": { "type": "string" },
+            "name": { "description": "The default rule or recipe that matched.", "type": "string" },
+            "location": { "$ref": "#/definitions/location" }
+          }
+        },
+        "value": { "$ref": "#/definitions/value" }
+      }
+    },
+    "workload": {
+      "description": "One workload and how it runs. `run` decides which fields are present: a native workload has `argv`, `cwd` and `watch`, a container has `image` or `build`, a fake has `replacement` and an excluded workload has `reason`.",
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "role", "run", "location", "rule", "dependencies", "references", "ports", "storage", "environment", "replaced", "active"],
+      "properties": {
+        "id": { "type": "string" },
+        "role": { "enum": ["long-running", "job"] },
+        "run": { "enum": ["native", "container", "fake", "exclude", "seed"] },
+        "active": { "description": "Whether the selected profile runs this workload.", "type": "boolean" },
+        "origin": { "enum": ["compose", "overlay", "job"] },
+        "location": { "$ref": "#/definitions/location" },
+        "rule": {
+          "description": "Why the workload runs this way.",
+          "type": "object", "additionalProperties": false, "required": ["priority", "location"],
+          "properties": {
+            "priority": { "enum": ["exact", "default"] },
+            "name": { "type": "string" },
+            "location": { "$ref": "#/definitions/location" }
+          }
+        },
+        "reason": { "type": "string" },
+        "replacement": { "type": "string" },
+        "replaced": {
+          "description": "Source fields the overlay replaced.",
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["field", "location"],
+            "properties": { "field": { "type": "string" }, "location": { "$ref": "#/definitions/location" } }
+          }
+        },
+        "stage": { "enum": ["build", "beforeReady", "afterReady"] },
+        "dependencies": { "$ref": "#/definitions/edges" },
+        "references": { "description": "Dependencies implied by value references.", "$ref": "#/definitions/edges" },
+        "argvForm": { "description": "compose when `argv` keeps the source command form, argv when `argvData` holds compiled values.", "enum": ["argv", "compose"] },
+        "argv": { "$ref": "#/definitions/command" },
+        "argvData": { "$ref": "#/definitions/values" },
+        "entrypoint": { "$ref": "#/definitions/command" },
+        "cwd": { "type": "string" },
+        "watch": { "$ref": "#/definitions/strings" },
+        "endpoint": { "$ref": "#/definitions/endpoint" },
+        "image": { "type": "string" },
+        "build": { "$ref": "#/definitions/build" },
+        "recipe": { "description": "The image recipe that supplied defaults.", "type": "string" },
+        "networkAliases": { "description": "Fakes this container answers for on the run network.", "$ref": "#/definitions/strings" },
+        "ports": { "type": "array", "items": { "$ref": "#/definitions/publication" } },
+        "storage": { "type": "array", "items": { "$ref": "#/definitions/mount" } },
+        "probe": { "$ref": "#/definitions/probe" },
+        "environment": { "type": "array", "items": { "$ref": "#/definitions/decision" } },
+        "outputs": {
+          "description": "In the compiled plan, each output as declared. In the report, each output as compiled.",
+          "type": "object",
+          "additionalProperties": { "anyOf": [{ "$ref": "#/definitions/outputSpec" }, { "$ref": "#/definitions/outputValue" }] }
+        },
+        "outputValues": { "type": "object", "additionalProperties": { "$ref": "#/definitions/outputValue" } }
+      }
+    },
+    "outputSpec": {
+      "type": "object", "additionalProperties": false, "required": ["type", "from"],
+      "properties": {
+        "type": { "$ref": "#/definitions/valueType" },
+        "from": { "type": "string" },
+        "sensitive": { "type": "boolean" }
+      }
+    },
+    "outputValue": {
+      "type": "object", "additionalProperties": false, "required": ["value", "sensitive", "location"],
+      "properties": {
+        "value": { "$ref": "#/definitions/value" },
+        "sensitive": { "type": "boolean" },
+        "location": { "$ref": "#/definitions/location" }
+      }
+    },
+    "input": {
+      "description": "A declared input. The compiled plan always lists `values`. The report replaces the default and each allowed value with [redacted].",
+      "type": "object", "additionalProperties": false, "required": ["type", "location"],
+      "properties": {
+        "type": { "$ref": "#/definitions/valueType" },
+        "default": { "$ref": "#/definitions/scalar" },
+        "values": { "type": "array", "items": { "$ref": "#/definitions/scalar" } },
+        "sensitive": { "type": "boolean" },
+        "location": { "$ref": "#/definitions/location" }
+      }
+    },
+    "listener": {
+      "description": "A gateway listener. `tls` is off, a certificate provider command, or three files in the tree.",
+      "type": "object", "additionalProperties": false, "required": ["id", "bind", "port", "tls", "location"],
+      "properties": {
+        "id": { "type": "string" },
+        "bind": { "enum": ["127.0.0.1", "::1"] },
+        "port": { "$ref": "#/definitions/port" },
+        "hostLabel": { "type": "string" },
+        "tls": {
+          "oneOf": [
+            { "const": "off" },
+            {
+              "type": "object", "additionalProperties": false, "required": ["provider"],
+              "properties": {
+                "provider": {
+                  "type": "object", "additionalProperties": false, "required": ["argv", "output"],
+                  "properties": {
+                    "argv": { "$ref": "#/definitions/values" },
+                    "output": {
+                      "type": "object", "additionalProperties": false, "required": ["cert", "key", "ca"],
+                      "properties": { "cert": { "const": "file" }, "key": { "const": "file" }, "ca": { "const": "file" } }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["cert", "key", "ca"],
+              "properties": { "cert": { "type": "string" }, "key": { "type": "string" }, "ca": { "type": "string" } }
+            }
+          ]
+        },
+        "location": { "$ref": "#/definitions/location" }
+      }
+    },
+    "route": {
+      "description": "A gateway route. It forwards to `target` or rejects with the `reject` status.",
+      "type": "object", "additionalProperties": false, "required": ["id", "listener", "match", "location"],
+      "properties": {
+        "id": { "type": "string" },
+        "listener": { "type": "string" },
+        "match": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "path"],
+          "properties": { "kind": { "enum": ["exact", "prefix"] }, "path": { "type": "string" } }
+        },
+        "target": { "type": "string" },
+        "stripPrefix": { "type": "boolean" },
+        "websocket": { "type": "boolean" },
+        "reject": { "type": "integer", "minimum": 400, "maximum": 599 },
+        "location": { "$ref": "#/definitions/location" }
+      }
+    },
+    "check": {
+      "description": "A bounded check: a command with `argv`, or an HTTP request with `url`.",
+      "type": "object", "additionalProperties": false, "required": ["id", "environment", "references", "location"],
+      "properties": {
+        "id": { "type": "string" },
+        "argv": { "$ref": "#/definitions/values" },
+        "url": { "$ref": "#/definitions/value" },
+        "method": { "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "bodyIncludes": { "type": "string" },
+        "environment": { "type": "object", "additionalProperties": { "$ref": "#/definitions/value" } },
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "authenticated": { "type": "boolean" },
+        "mutating": { "type": "boolean" },
+        "references": { "$ref": "#/definitions/edges" },
+        "location": { "$ref": "#/definitions/location" }
+      }
+    },
+    "job": {
+      "description": "A job and whether this run performs it. The job's command is the workload with the same ID. A seed job has `seed` instead of a command.",
+      "type": "object", "additionalProperties": false, "required": ["id", "stage", "status", "onFailure"],
+      "properties": {
+        "id": { "type": "string" },
+        "stage": { "enum": ["build", "beforeReady", "afterReady"] },
+        "status": { "enum": ["planned", "conditional", "skipped", "inactive"] },
+        "enabledBy": { "description": "The boolean input that enables the job.", "type": "string" },
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "onFailure": { "enum": ["fail", "warn"] },
+        "inputs": { "$ref": "#/definitions/strings" },
+        "exclude": { "$ref": "#/definitions/strings" },
+        "outputs": { "$ref": "#/definitions/strings" },
+        "consumers": { "$ref": "#/definitions/strings" },
+        "seed": { "$ref": "#/definitions/seed" }
+      }
+    },
+    "seed": {
+      "description": "What a seed job fills. The report replaces each `skip` rule with [redacted].",
+      "type": "object", "additionalProperties": false, "required": ["database", "user", "name", "schemas", "seed", "rows", "tables"],
+      "properties": {
+        "database": { "description": "The container workload that runs the database.", "type": "string" },
+        "user": { "type": "string" },
+        "name": { "type": "string" },
+        "schemas": { "allOf": [{ "$ref": "#/definitions/strings" }, { "minItems": 1 }] },
+        "seed": { "type": "integer" },
+        "rows": { "type": "integer", "minimum": 0 },
+        "tables": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "properties": { "skip": { "type": "string" }, "app": { "const": true }, "rows": { "type": "integer", "minimum": 0 } },
+            "oneOf": [{ "required": ["skip"] }, { "required": ["app"] }, { "required": ["rows"] }]
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "description": "What the active plan needs from the host. Trust review reads these scopes.",
+      "type": "object", "additionalProperties": false,
+      "required": ["network", "containers", "native", "listeners", "routes", "jobs", "probes", "checks"],
+      "properties": {
+        "network": {
+          "description": "The private run network, or null when no container runs.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object", "additionalProperties": false, "required": ["kind", "lifetime"],
+              "properties": { "kind": { "const": "private" }, "lifetime": { "const": "run" } }
+            }
+          ]
+        },
+        "containers": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "ports", "storage"],
+            "properties": {
+              "id": { "type": "string" },
+              "image": { "type": "string" },
+              "build": { "$ref": "#/definitions/build" },
+              "ports": { "type": "array", "items": { "$ref": "#/definitions/publication" } },
+              "storage": { "type": "array", "items": { "$ref": "#/definitions/mount" } },
+              "networkAliases": { "$ref": "#/definitions/strings" }
+            }
+          }
+        },
+        "native": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "cwd", "executable", "watch"],
+            "properties": {
+              "id": { "type": "string" },
+              "cwd": { "type": "string" },
+              "executable": { "type": "string" },
+              "endpoint": { "$ref": "#/definitions/endpoint" },
+              "watch": { "$ref": "#/definitions/strings" }
+            }
+          }
+        },
+        "listeners": { "type": "array", "items": { "$ref": "#/definitions/listener" } },
+        "routes": { "type": "array", "items": { "$ref": "#/definitions/route" } },
+        "jobs": { "description": "Jobs this run may perform.", "type": "array", "items": { "$ref": "#/definitions/job" } },
+        "probes": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "probe"],
+            "properties": { "id": { "type": "string" }, "probe": { "$ref": "#/definitions/probe" } }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id"],
+            "properties": {
+              "id": { "type": "string" },
+              "executable": { "type": "string" },
+              "url": { "$ref": "#/definitions/value" },
+              "authenticated": { "type": "boolean" },
+              "mutating": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "inventory": {
+      "description": "What the source reader found, before any decision. Source readers shape most of it, so only the common fields are fixed here.",
+      "type": "object", "required": ["version", "tree", "source", "workloads", "storage"],
+      "properties": {
+        "version": { "type": "integer" },
+        "tree": { "type": "object", "required": ["root"], "properties": { "root": { "type": "string" } } },
+        "source": { "type": "object", "required": ["kind"], "properties": { "kind": { "type": "string" } } },
+        "workloads": {
+          "type": "array",
+          "items": { "type": "object", "required": ["id", "location"], "properties": { "id": { "type": "string" }, "location": { "$ref": "#/definitions/location" } } }
+        },
+        "storage": { "type": "array", "items": { "type": "object" } }
+      }
+    }
+  }
+}

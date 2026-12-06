@@ -12,24 +12,41 @@ import {
   compileChecks, compileJobs, compileListeners, compileOutputs, compileRoutes, compileWorkloadValues, readListeners,
 } from './runtime.js';
 import { compileInputs, valueCompiler } from './values.js';
+import { walkPlan } from './walk.js';
 import { classifyWorkload, createInventory, isSelected, planProfiles } from './workloads.js';
 
 export const planVersion = 1;
 
-function capabilities(workloads, listeners, routes, checks, jobs) {
-  const active = workloads.filter((workload) => workload.active && runnable(workload));
-  const containers = active.filter(({ run }) => run === 'container');
-  return {
-    network: containers.length ? { kind: 'private', lifetime: 'run' } : null,
-    containers: containers.map(({ id, image, build, ports, storage, networkAliases }) => ({ id, image, build, ports, storage, networkAliases })),
-    native: active.filter(({ run }) => run === 'native').map(({ id, cwd, argv, endpoint, watch }) => ({
-      id, cwd, executable: argv[0], endpoint, watch,
-    })),
-    listeners, routes,
-    jobs: jobs.filter(({ seed, status }) => seed || !['inactive', 'skipped'].includes(status)),
-    probes: active.filter(({ probe }) => probe).map(({ id, probe }) => ({ id, probe })),
-    checks: checks.map(({ id, argv, url, authenticated, mutating }) => ({ id, executable: argv?.[0]?.value, url, authenticated, mutating })),
+// Builds the capability scopes from the plan walk, so a scope cannot name a part the walk does not visit.
+function capabilities(plan) {
+  const scopes = {
+    network: null, containers: [], native: [], listeners: [], routes: [], jobs: [], probes: [], checks: [],
   };
+  walkPlan(plan, {
+    workload(workload) {
+      if (!workload.active || !runnable(workload)) return;
+      const { id, run, probe } = workload;
+      if (run === 'container') {
+        const { image, build, ports, storage, networkAliases } = workload;
+        scopes.containers.push({ id, image, build, ports, storage, networkAliases });
+      }
+      if (run === 'native') {
+        const { cwd, argv, endpoint, watch } = workload;
+        scopes.native.push({ id, cwd, executable: argv[0], endpoint, watch });
+      }
+      if (probe) scopes.probes.push({ id, probe });
+    },
+    listener: (listener) => scopes.listeners.push(listener),
+    route: (route) => scopes.routes.push(route),
+    job(job) {
+      if (job.seed || !['inactive', 'skipped'].includes(job.status)) scopes.jobs.push(job);
+    },
+    check({ id, argv, url, authenticated, mutating }) {
+      scopes.checks.push({ id, executable: argv?.[0]?.value, url, authenticated, mutating });
+    },
+  });
+  if (scopes.containers.length) scopes.network = { kind: 'private', lifetime: 'run' };
+  return scopes;
 }
 
 export async function compilePlan({ tree = process.cwd(), compose, config: requestedConfig, profile, draft = false } = {}) {
@@ -80,7 +97,7 @@ export async function compilePlan({ tree = process.cwd(), compose, config: reque
       if (!plans.get(edge.target)?.active) fail('INVALID_REFERENCE', 'A check requires an endpoint available in the selected profile.', edge.location);
     }
   }
-  return {
+  const plan = {
     version: planVersion, valid: true, inventory, defaults, issues, overlay: config.file,
     profile: { name: selected.name ?? null, sourceProfiles: selected.sourceProfiles, include: selected.include, omit: selected.omit },
     workloads: workloads.map(({ locations, ...workload }) => workload), inputs: Object.fromEntries(inputs), instance: {
@@ -89,8 +106,8 @@ export async function compilePlan({ tree = process.cwd(), compose, config: reque
       listeners: [...listeners.values()],
     },
     routes, checks, jobs, ...(identities.length && { identities }),
-    capabilities: capabilities(workloads, [...listeners.values()], routes, checks, jobs),
   };
+  return { ...plan, capabilities: capabilities(plan) };
 }
 
 export async function initOverlay(options, write) {
