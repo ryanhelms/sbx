@@ -1,0 +1,7 @@
+# plugins/buildpack-image/sbx-plugin.yaml
+apiVersion: sbx.plugin/v1alpha1
+name: buildpack-image
+kind: image
+version: 0.1.0
+command: [node, main.js]
+capabilities: [build]

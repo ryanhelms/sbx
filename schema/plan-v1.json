@@ -56,12 +56,12 @@
       }
     },
     "plugins": {
-      "description": "The plug-ins the plan used besides its reader: recipe packs, seeders and check runners. Absent when it used none.",
+      "description": "The plug-ins the plan used besides its reader: recipe packs, seeders, check runners and image sources. Absent when it used none.",
       "type": "array", "minItems": 1,
       "items": {
         "type": "object", "additionalProperties": false, "required": ["name", "kind", "version", "sha256"],
         "properties": {
-          "name": { "type": "string" }, "kind": { "enum": ["recipe-pack", "seeder", "check"] },
+          "name": { "type": "string" }, "kind": { "enum": ["recipe-pack", "seeder", "check", "image"] },
           "version": { "type": "string" }, "sha256": { "$ref": "#/definitions/sha256" }
         }
       }
@@ -325,6 +325,7 @@
         "watch": { "$ref": "#/definitions/strings" },
         "endpoint": { "$ref": "#/definitions/endpoint" },
         "image": { "type": "string" },
+        "imageSource": { "$ref": "#/definitions/imageSource" },
         "build": { "$ref": "#/definitions/build" },
         "recipe": { "description": "The image recipe that supplied defaults.", "type": "string" },
         "networkAliases": { "description": "Fakes this container answers for on the run network.", "$ref": "#/definitions/strings" },
@@ -344,6 +345,18 @@
           "type": "object", "minProperties": 1,
           "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,31}$" },
           "additionalProperties": { "type": "object" }
+        }
+      }
+    },
+    "imageSource": {
+      "description": "The image plug-in that supplies `image`, pinned by version and directory hash. Absent for the preloaded source. `capability` says what it does beyond a lookup. `context` is the digest of the build context the core will hand over.",
+      "type": "object", "additionalProperties": false, "required": ["source", "version", "sha256"],
+      "properties": {
+        "source": { "type": "string" }, "version": { "type": "string" }, "sha256": { "$ref": "#/definitions/sha256" },
+        "capability": { "enum": ["pull", "build"] },
+        "context": {
+          "type": "object", "additionalProperties": false, "required": ["sha256", "files", "bytes"],
+          "properties": { "sha256": { "$ref": "#/definitions/sha256" }, "files": { "type": "integer" }, "bytes": { "type": "integer" } }
         }
       }
     },
@@ -507,6 +520,7 @@
             "properties": {
               "id": { "type": "string" },
               "image": { "type": "string" },
+              "imageSource": { "$ref": "#/definitions/imageSource" },
               "build": { "$ref": "#/definitions/build" },
               "ports": { "type": "array", "items": { "$ref": "#/definitions/publication" } },
               "storage": { "type": "array", "items": { "$ref": "#/definitions/mount" } },

@@ -191,6 +191,10 @@
         "argv": { "$ref": "#/definitions/argv" },
         "cwd": { "$ref": "#/definitions/text" },
         "image": { "$ref": "#/definitions/text" },
+        "imageSource": {
+          "description": "The image source that supplies `image` for this container: `preloaded`, the default, or the name of an image plug-in installed on this machine. A source that pulls or builds needs network access and an approved row in the grant.",
+          "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
         "build": { "$ref": "#/definitions/build" },
         "endpoint": { "$ref": "#/definitions/endpoint" },
         "needs": { "$ref": "#/definitions/needs" },

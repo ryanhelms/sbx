@@ -26,12 +26,36 @@ const repositories = (report) => [...new Set([
   ...Object.values(runtimeImages),
 ])].sort();
 
+// A fact that only an agent's word stands behind is never drafted. It is taken out before matching and
+// listed as a decision, so the draft holds it as a comment a person must act on. A suggested fact an
+// agent shares with a detector is held back too: the safe direction when the two cannot be told apart.
+function withhold(report) {
+  const held = report.facts
+    .filter(({ tier, evidence }) => tier === 'suggested' && evidence.some(({ detector }) => detector === 'agent'));
+  if (!held.length) return report;
+  const decisions = held.map(({ kind, tier, review, conflicts, evidence, overridden, ...fields }) => {
+    const [{ file, line }] = evidence;
+    const said = JSON.stringify(fields);
+    return {
+      code: 'DETECT_SUGGESTED', item: String(Object.values(fields)[0]), kind: 'suggestion', fact: kind, evidence,
+      message: `An agent suggests ${kind} ${said.length > 240 ? `${said.slice(0, 240)}...` : said} (from ${file}:${line}). ` +
+        'The draft does not use it. To accept it, write it in the overlay yourself.',
+    };
+  });
+  return { ...report, facts: report.facts.filter((fact) => !held.includes(fact)), decisions: [...report.decisions, ...decisions] };
+}
+
 /**
  * Detection end to end: read facts, scan the machine, match them, and draft an overlay. Nothing is
- * written, run, pulled or installed. `scan` is the machine scan, which a test replaces.
+ * written, run, pulled or installed, unless `suggest` asks the agent that machine settings bound.
+ * `scan` is the machine scan, which a test replaces. `agentSettings` says where machine settings are.
  */
-export async function proposeOverlay({ tree, app, envTemplates, profile, flags, limits, scan = scanMachine } = {}) {
-  const report = await detect({ tree, app, envTemplates, limits });
+export async function proposeOverlay({
+  tree, app, envTemplates, profile, flags, limits, scan = scanMachine, suggest = false, suggestFiles, agentSettings, agentLimits,
+} = {}) {
+  const report = withhold(await detect({
+    tree, app, envTemplates, limits, ...(suggest === true && { suggest, suggestFiles, machine: agentSettings, agentLimits }),
+  }));
   const { root } = report.tree;
   // A broken repo recipe is already a warning in the report. The built-in recipes still apply.
   const recipes = await loadRecipes(root).catch((error) => {
@@ -51,7 +75,7 @@ export async function proposeOverlay({ tree, app, envTemplates, profile, flags, 
       ...(rest.machine?.length && { machine: rest.machine }),
     })),
     decisions: match.decisions, unresolved: match.decisions, machine,
-    warnings: report.warnings, limits: { hit: report.limits.hit },
+    warnings: report.warnings, limits: { hit: report.limits.hit }, ...(report.agent && { agent: report.agent }),
   };
 }
 

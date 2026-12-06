@@ -1605,6 +1605,122 @@
         }
       },
       "description": "Pass or fail, with a code. `reason` is accepted and dropped: it could repeat the response body."
+    },
+    "resolveRequest": {
+      "description": "Asks an image source for the exact ID of the image a reference names.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference",
+        "settings"
+      ],
+      "properties": {
+        "reference": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^[^\\u0000]*$",
+          "minLength": 1
+        },
+        "settings": {
+          "description": "The options of the image source instance, from machine or private settings. Never from the repo.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        }
+      }
+    },
+    "resolve": {
+      "description": "The exact image ID. The core looks it up on the bound engine and refuses an ID the engine does not hold.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      }
+    },
+    "buildRequest": {
+      "description": "Asks an image source with the `build` capability to build an image. `context` is a private copy of the tree that the core made: regular files only, no secrets, nothing `.gitignore` hides, within fixed limits. Sent only after the grant approved the build.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference",
+        "context",
+        "settings"
+      ],
+      "properties": {
+        "reference": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^[^\\u0000]*$",
+          "minLength": 1
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "directory",
+            "sha256",
+            "files",
+            "bytes"
+          ],
+          "properties": {
+            "directory": {
+              "type": "string",
+              "maxLength": 4096,
+              "pattern": "^/[^\\u0000]*$"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "settings": {
+          "description": "The options of the image source instance, from machine or private settings. Never from the repo.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        }
+      }
+    },
+    "build": {
+      "description": "The exact ID of the image that was built. The core looks it up on the bound engine and refuses an ID the engine does not hold.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      }
     }
   }
 }

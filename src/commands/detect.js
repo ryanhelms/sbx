@@ -1,12 +1,17 @@
-import { failures, flag, text } from './options.js';
+import { failures, flag, list, text } from './options.js';
 
 export const detectCommands = [{
   type: 'detect',
-  usage: ['detect [--tree <directory>] [--app <directory>] [--env-templates]'],
-  options: { tree: text, app: text, 'env-templates': flag },
+  usage: ['detect [--tree <directory>] [--app <directory>] [--env-templates] [--suggest [--suggest-file <pattern>]...]'],
+  options: { tree: text, app: text, 'env-templates': flag, suggest: flag, 'suggest-file': list },
+  // A wider allow-list means nothing without the agent it is for.
+  validate: (values) => values.suggest === true || values['suggest-file'] === undefined,
   async execute({ values }) {
     const { detect } = await import('../detect/index.js');
-    return detect({ tree: values.tree, app: values.app, envTemplates: values['env-templates'] });
+    return detect({
+      tree: values.tree, app: values.app, envTemplates: values['env-templates'], suggest: values.suggest,
+      suggestFiles: values['suggest-file'],
+    });
   },
   // A report that leaves a choice open, or that a limit cut short, is printed in full and exits 1.
   exitCode: (result) => (result.decisions.length || result.limits.hit.length ? 1 : 0),

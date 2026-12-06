@@ -1,7 +1,7 @@
 import { lstat } from 'node:fs/promises';
 import { DiscoveryError } from '../errors.js';
 import { defaultGrantStore, defaultRunStore } from '../stores.js';
-import { engineFlags, loadWiring, openInstance, resolvePort, resolveProviders } from '../wiring/index.js';
+import { engineFlags, instanceOptions, loadWiring, openInstance, resolvePort, resolveProviders } from '../wiring/index.js';
 import { checkRun } from './checks.js';
 import { RunError } from './errors.js';
 import { readRunLogins } from './logins.js';
@@ -62,7 +62,7 @@ export async function runCommand(command, values, id, launcher, onReady, write) 
     let reported = false;
     const authority = {
       launcher, grantStore: values['grant-store'] ?? defaultGrantStore(), providers: providers.records,
-      plugins: providers.plugins, pluginStore: values['plugin-store'],
+      plugins: providers.plugins, pluginStore: values['plugin-store'], imageSettings: instanceOptions(providers.wiring),
     };
     const { record, issues } = await runWorkloads(values, authority, {
       ...options, engine, processes: providers.open('processes'), createStore: values['run-store'] === undefined,

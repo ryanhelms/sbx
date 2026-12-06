@@ -58,6 +58,10 @@ function checkLayer(layer, data, at) {
     fail('SETTINGS_SCOPE', 'Shared repo settings cannot say where a frontend evaluator is. Set `tools` in machine or ' +
       'private settings.', at('tools'));
   }
+  if (layer === 'shared' && own(data, 'ai') !== undefined) {
+    fail('SETTINGS_SCOPE', 'Shared repo settings cannot turn an agent on or choose one. Set `ai` in machine or private ' +
+      'settings.', at('ai'));
+  }
   if (layer !== 'global' && own(data, 'defaults') !== undefined) {
     fail('SETTINGS_SCOPE', 'Only machine settings can set the default instance of a type.', at('defaults'));
   }

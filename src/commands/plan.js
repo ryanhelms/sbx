@@ -1,5 +1,5 @@
 import { readInventory } from '../inventory.js';
-import { failures, flag, text } from './options.js';
+import { failures, flag, list, text } from './options.js';
 
 const source = { tree: text, compose: text };
 const plan = { ...source, config: text, profile: text, 'plugin-store': text };
@@ -61,18 +61,23 @@ export const planCommands = [
     usage: [
       'init [--write] [--tree <directory>] [--config <file>] [--profile <name>]',
       'init --detect [--write] [--tree <directory>] [--app <directory>] [--env-templates] [--profile <name>]\n' +
-        '      [--docker-socket <path>]',
+        '      [--docker-socket <path>] [--suggest [--suggest-file <pattern>]...]',
     ],
-    options: { ...plan, write: flag, detect: flag, app: text, 'env-templates': flag, 'docker-socket': text },
+    options: {
+      ...plan, write: flag, detect: flag, app: text, 'env-templates': flag, 'docker-socket': text, suggest: flag, 'suggest-file': list,
+    },
     // The detection flags belong to --detect, which drafts from the repo's files and reads no overlay.
-    validate: (values) => (values.detect ? ['config', 'compose', 'plugin-store'] : ['app', 'env-templates', 'docker-socket'])
-      .every((name) => values[name] === undefined),
+    // A wider allow-list means nothing without the agent it is for.
+    validate: (values) => (values.detect ? ['config', 'compose', 'plugin-store']
+      : ['app', 'env-templates', 'docker-socket', 'suggest', 'suggest-file']).every((name) => values[name] === undefined) &&
+      (values.suggest === true || values['suggest-file'] === undefined),
     async execute({ values }) {
       if (values.detect) {
         const { initDetected } = await import('../detect/propose.js');
         const { engineFlags } = await import('../wiring/index.js');
         const { tree, app, profile, 'env-templates': envTemplates } = values;
-        return initDetected({ tree, app, envTemplates, profile, flags: engineFlags(values) }, values.write);
+        const { suggest, 'suggest-file': suggestFiles } = values;
+        return initDetected({ tree, app, envTemplates, profile, flags: engineFlags(values), suggest, suggestFiles }, values.write);
       }
       const { initOverlay } = await import('../plan/compiler.js');
       return initOverlay(values, values.write);

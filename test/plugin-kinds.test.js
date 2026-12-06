@@ -85,6 +85,7 @@ test('every plug-in kind has a row of methods, each with a request schema and a 
     seeder: ['seeder', 'seed'],
     evidence: ['evidence', 'listeners'],
     check: ['check', 'check'],
+    image: ['image source', 'resolve', 'build'],
   });
   const validate = new Ajv({ strict: true, strictTypes: false, strictRequired: false }).compile(manifestSchema);
   const base = { apiVersion: 'sbx.plugin/v1alpha1', name: 'sample', version: '1.0.0', command: ['node', 'main.js'] };
@@ -93,7 +94,8 @@ test('every plug-in kind has a row of methods, each with a request schema and a 
       assert.equal(typeof reply, 'function', method);
       assert.equal(typeof request, 'function', method);
       assert.ok(protocolSchema.definitions[method] && protocolSchema.definitions[method + 'Request'], method);
-      assert.equal(Boolean(optional), kind === 'runtime' && !['identify', 'plan', 'create', 'inspect', 'remove'].includes(method));
+      assert.equal(Boolean(optional), (kind === 'runtime' && !['identify', 'plan', 'create', 'inspect', 'remove'].includes(method)) ||
+        (kind === 'image' && method === 'build'));
     }
     const extra = { reader: { reads: ['Procfile'] }, runtime: { capabilities: ['containers'] } }[kind];
     assert.equal(validate({ ...base, kind, ...extra }), true, kind);

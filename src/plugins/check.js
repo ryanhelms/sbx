@@ -142,6 +142,34 @@ const portSuites = {
     ]);
     return { checks, skipped: ['The request, its timeout and the identity of the target: the core makes every request itself.'] };
   },
+  async image(provider) {
+    const absent = { reference: 'conformance.invalid/absent:none', settings: {} };
+    const refused = (answer) => answer.then(() => {
+      throw new DiscoveryError('PLUGIN_RESPONSE', 'An image that cannot exist must be refused, never given an ID.');
+    }, (error) => {
+      if (error.code !== 'PLUGIN_ERROR') throw error;
+    });
+    const checks = await using(provider, async (session) => {
+      const declared = session.manifest.capabilities ?? [];
+      return [
+        await runCheck('conformance/capabilities', () => {
+          assert.equal(session.offers('build'), declared.includes('build'),
+            'the build method is offered exactly when the manifest lists build');
+        }),
+        // No settings and no such image: the source has nothing to find, pull or build.
+        await runCheck('conformance/absent', () => refused(session.resolve(absent))),
+        ...(session.offers('build') ? [await runCheck('conformance/unconfigured-build', () => refused(session.build({
+          ...absent, context: { directory: provider.installed.directory + '/absent', sha256: '0'.repeat(64), files: 0, bytes: 0 },
+        })))] : []),
+      ];
+    });
+    return {
+      checks,
+      skipped: ['The image ID: the core looks up every ID a source returns on the engine of the run and refuses one the engine ' +
+        'does not hold.',
+        'A real pull or build: it needs network access, an engine and an approved row in a grant.'],
+    };
+  },
 };
 
 /**

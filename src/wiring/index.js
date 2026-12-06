@@ -174,6 +174,14 @@ export function resolveEvidence(wiring) {
   };
 }
 
+/**
+ * The options of each instance that machine or private settings define, by name. A plug-in on a port
+ * that settings do not bind, such as an image source, reads its own options here.
+ */
+export const instanceOptions = ({ instances }) => Object.fromEntries([...instances.values()]
+  .filter(({ source }) => ['global', 'private'].includes(source.layer))
+  .map(({ name, type, options }) => [name, { type, options }]));
+
 /** Opens an instance. An instance with no location opens nothing, as when no engine was accepted. */
 export const openInstance = ({ registry }, { type, options }, executables) =>
   reopenProvider({ type, options, executables }, registry);

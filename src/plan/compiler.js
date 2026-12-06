@@ -29,9 +29,11 @@ function capabilities(plan) {
       if (!workload.active || !runnable(workload)) return;
       const { id, run, probe } = workload;
       if (run === 'container') {
-        const { image, build, ports, storage, networkAliases, mount } = workload;
-        // A plan without a tree mount gains no key, so its capabilities are unchanged.
-        scopes.containers.push({ id, image, build, ports, storage, networkAliases, ...(mount && { mount }) });
+        const { image, imageSource, build, ports, storage, networkAliases, mount } = workload;
+        // A plan without a tree mount or an image source gains no key, so its capabilities are unchanged.
+        scopes.containers.push({
+          id, image, ...(imageSource && { imageSource }), build, ports, storage, networkAliases, ...(mount && { mount }),
+        });
       }
       if (run === 'native') {
         const { cwd, argv, endpoint, watch } = workload;
@@ -99,6 +101,9 @@ export async function compilePlan({
   const workloads = [...plans.values()];
   if (draft && issues.length) return { inventory, defaults, issues };
   const warnings = await compileEngineOptions(plans, config);
+  const sourced = workloads.filter(({ imageSource }) => imageSource);
+  // Loaded only for a plan that names an image source, so every other plan compiles as before.
+  if (sourced.length) await (await import('./images.js')).compileImageSources(sourced, config, workspace.root, plugins, use);
   await compileListeners(listeners, config, values, workspace.root);
   compileWorkloadValues(plans, values);
   compileOutputs(plans, values);
