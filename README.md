@@ -63,7 +63,8 @@ includes inactive and excluded workloads.
 
 `doctor --tree <directory>` compiles the selected profile and reports its Node,
 native platform and local engine prerequisites. Pass `--docker-socket <path>` to
-check an explicitly selected engine for a container profile.
+check an explicitly selected engine for a container profile. If the engine can't do
+something the plan needs, the result lists each gap under `PROVIDER_CAPABILITY`.
 
 `validate` and `plan --explain` return versioned JSON with source locations,
 workload dispositions, environment decisions, dependencies, replaced fields,

@@ -2,11 +2,10 @@ import { lstat } from 'node:fs/promises';
 import { DiscoveryError } from '../errors.js';
 import { defaultGrantStore, defaultRunStore } from '../stores.js';
 import { checkRun } from './checks.js';
-import { dockerBackend } from './docker.js';
 import { RunError } from './errors.js';
 import { readRunLogins } from './logins.js';
 import { readRunLog } from './logs.js';
-import { processAdapter } from './processes.js';
+import { runtimeProviders } from './providers.js';
 import { listRuns, runWorkloads } from './runtime.js';
 import { collectRuns, downRun } from './supervisor.js';
 import { runVersion, scopedTree } from './store.js';
@@ -34,7 +33,7 @@ export async function runCommand(command, values, id, launcher, onReady) {
   if (command === 'logs') return readRunLog(options);
   if (command === 'check') return checkRun(options);
 
-  const engine = values['docker-socket'] === undefined ? undefined : dockerBackend(values['docker-socket']);
+  const engine = values['docker-socket'] === undefined ? undefined : runtimeProviders.get('docker').open({ socket: values['docker-socket'] });
   try {
     if (command === 'up') {
       const stop = new AbortController();
@@ -58,7 +57,7 @@ export async function runCommand(command, values, id, launcher, onReady) {
         process.off('SIGTERM', cancel);
       }
     }
-    const cleanup = { ...options, engine, processes: processAdapter() };
+    const cleanup = { ...options, engine, processes: runtimeProviders.get('native').open() };
     return command === 'down'
       ? { version: runVersion, ...await downRun(cleanup) }
       : await collectRuns({ ...cleanup, apply: values.apply });
