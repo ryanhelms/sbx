@@ -1,0 +1,12 @@
+import { failures, text } from './options.js';
+
+export const recipeCommands = [{
+  type: 'recipes',
+  usage: ['recipes [--tree <directory>]'],
+  options: { tree: text },
+  async execute({ values }) {
+    const { recipeReport } = await import('../recipes/report.js');
+    return recipeReport(values);
+  },
+  failure: failures.plan,
+}];

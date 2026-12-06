@@ -1,0 +1,28 @@
+import { failures, list, text } from './options.js';
+
+const scope = '[--grant-store <directory>] [--tree <directory>]';
+const plan = `${scope} [--config <file>] [--profile <name>]`;
+
+export const trustCommands = [{
+  type: 'trust',
+  usage: [
+    `trust <review|enroll> ${plan}\n      [--linked-root <directory>]... [--exec-dir <directory>]...`,
+    `trust check ${plan}`,
+    `trust revoke ${scope}`,
+  ],
+  options: {
+    'grant-store': text, tree: text, compose: text, config: text, profile: text, 'linked-root': list, 'exec-dir': list,
+  },
+  positionals: { min: 1 },
+  actions: ['review', 'enroll', 'check', 'revoke'],
+  // Only a review names linked roots and executable directories. A revocation selects a checkout
+  // family by tree alone.
+  validate: (values, [action]) =>
+    (['review', 'enroll'].includes(action) || !(values['linked-root'] || values['exec-dir'])) &&
+    !(action === 'revoke' && (values.compose || values.config || values.profile)),
+  async execute({ values, positionals: [action], launcher }) {
+    const { trustCommand } = await import('../trust/cli.js');
+    return trustCommand(action, values, launcher);
+  },
+  failure: failures.trust,
+}];
