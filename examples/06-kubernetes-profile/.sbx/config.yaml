@@ -1,0 +1,10 @@
+# Shared repo settings. They ask for an engine by type. Only the machine says where one is.
+apiVersion: sbx.config/v1alpha1
+bindings:
+  runtime: {type: docker}
+profiles:
+  k8s:
+    bindings:
+      runtime: {type: kubernetes}   # the machine's default Kubernetes instance
+supports:
+  runtime: [docker, kubernetes]

@@ -1,0 +1,11 @@
+# The overlay adds what Compose cannot say: the profiles a run may select, and per-engine tuning.
+apiVersion: sandbox/v1alpha1
+source: {kind: compose}
+profiles:
+  podman: {}                        # same workloads. .sbx/config.yaml binds another engine for it
+  rootless: {}
+services:
+  cache:
+    engineOptions:
+      docker: {memory: 256m, cpus: 0.5, platform: linux/arm64}
+      podman: {memory: 256m, pidsLimit: 128}   # Podman takes the Docker options except platform

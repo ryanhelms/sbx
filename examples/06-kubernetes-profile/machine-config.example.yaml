@@ -1,0 +1,17 @@
+# Copy to ~/.config/sbx/config.yaml (or $XDG_CONFIG_HOME/sbx/config.yaml) and fix the paths.
+# Machine settings live outside every repo. sbx never reads this example file.
+apiVersion: sbx.config/v1alpha1
+providers:
+  docker-local:
+    type: docker
+    socket: /var/run/docker.sock
+  kind-dev:
+    type: kubernetes
+    context: kind-sbx                 # `kind create cluster --name sbx` makes this context
+    kubectl: /usr/local/bin/kubectl   # absolute path, never searched for
+    namespacePrefix: sbx-             # optional, the default
+defaults:
+  docker: docker-local
+  kubernetes: kind-dev
+bindings:
+  runtime: docker-local

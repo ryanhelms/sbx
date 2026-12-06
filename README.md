@@ -47,6 +47,18 @@ npm test
 ./bin/sbx.js plan --explain --tree test/fixtures/sundial
 ```
 
+## Examples
+
+[`examples/`](examples/README.md) holds ten small sandboxes, one directory each: a Compose app with no
+overlay, a native overlay, Postgres seeding, gateway routes and checks, Podman and Kubernetes profiles, a
+detected repo, CUE and Jsonnet overlays, a repo recipe and a reader plug-in. Each has a README with the
+commands to run and what they print. `validate` and `plan` work on all of them with no container engine. The
+examples are in the repo and not in the npm package.
+
+```sh
+./bin/sbx.js plan --explain --tree examples/01-compose-postgres-redis
+```
+
 ## Discovery and planning
 
 `--tree` selects the exact root and defaults to the current directory.

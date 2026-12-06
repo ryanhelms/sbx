@@ -1,0 +1,38 @@
+# A web app with Postgres and Redis. There is no sandbox.yaml: sbx plans from this file alone.
+services:
+  web:
+    image: node:24-alpine
+    command:
+      - node
+      - -e
+      - |
+        // A stub: it answers 200 once both backing services accept a TCP connection.
+        const net = require('node:net');
+        const reach = (host, port) => new Promise((resolve) => {
+          const socket = net.connect(port, host, () => resolve(socket.end() && true));
+          socket.setTimeout(1000, () => resolve(socket.destroy() && false));
+          socket.once('error', () => resolve(false));
+        });
+        require('node:http').createServer(async (_request, response) => {
+          const up = await reach(process.env.DB_HOST, 5432) && await reach(process.env.CACHE_HOST, 6379);
+          response.writeHead(up ? 200 : 503).end(up ? 'web ready' : 'waiting');
+        }).listen(3000, '0.0.0.0');
+    ports:
+      - {target: 3000, published: "3000", app_protocol: http}
+    environment:
+      DB_HOST: db
+      CACHE_HOST: cache
+      POOL_SIZE: 4
+      LOG_REQUESTS: false
+    depends_on:
+      db: {condition: service_healthy}
+      cache: {condition: service_healthy}
+  db:
+    image: postgres:16
+    healthcheck: {test: [CMD, pg_isready, -U, postgres]}
+    volumes: [db-data:/var/lib/postgresql/data]
+  cache:
+    image: redis:7
+    healthcheck: {test: [CMD, redis-cli, ping]}
+volumes:
+  db-data:

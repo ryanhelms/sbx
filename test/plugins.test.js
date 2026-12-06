@@ -278,7 +278,12 @@ test('a plug-in that hangs fails with PLUGIN_TIMEOUT and its whole process group
 test('stderr is kept to a bound and the plug-in sees a clean environment and an empty directory', async (t) => {
   const flood = await startPlugin(await faulty(t, 'flood'));
   assert.equal((await read(flood)).workloads.length, 1);
-  assert.equal(flood.stderr().length, pluginLimits.stderrBytes);
+  // stderr arrives on its own stream, so it can trail the reply on stdout.
+  const settled = async (session, done) => {
+    for (let tries = 0; tries < 200 && !done(session.stderr()); tries += 1) await delay(10);
+    return session.stderr();
+  };
+  assert.equal((await settled(flood, (text) => text.length >= pluginLimits.stderrBytes)).length, pluginLimits.stderrBytes);
   await flood.close();
 
   process.env.SBX_TEST_SECRET = 'planted-secret-marker';
@@ -286,7 +291,7 @@ test('stderr is kept to a bound and the plug-in sees a clean environment and an 
   const plugin = await faulty(t, 'env');
   const session = await startPlugin(plugin);
   await read(session);
-  const text = session.stderr();
+  const text = await settled(session, (seen) => seen.trimEnd().endsWith('}'));
   await session.close();
   const { env, cwd, entries } = JSON.parse(text);
   assert.ok(!text.includes('planted-secret-marker'));

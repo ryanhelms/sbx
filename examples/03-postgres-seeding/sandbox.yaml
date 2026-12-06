@@ -1,0 +1,58 @@
+# A Postgres container that a seed job fills with generated rows, and one test login.
+# v1alpha2 is used for the read-only mount that hands the schema to the image.
+apiVersion: sandbox/v1alpha2
+source: {kind: overlay}
+identities:
+  lark: {}                          # username lark, lark@example.test, a new password each run
+services:
+  db:
+    run: container
+    workload:
+      image: "postgres:16"
+      env: {POSTGRES_PASSWORD: null}  # declared here, bound to a generated value below
+    # The official image runs every *.sql file in this directory when it creates the database.
+    mount: {path: db, target: /docker-entrypoint-initdb.d}
+    endpoint: {port: 5432}
+    # TCP is closed while the image runs the init files, so this turns healthy after the schema exists.
+    probe: {kind: argv, argv: [pg_isready, -h, 127.0.0.1, -U, shop, -d, shop], timeoutMs: 15000}
+    addEnv:
+      POSTGRES_USER: shop
+      POSTGRES_DB: shop
+  web:
+    run: native
+    argv: [node, server.js]
+    cwd: .
+    endpoint: {port: auto}
+    probe: {kind: http, url: "${services.web.origin}/ready"}
+    needs: [populate]
+    workload:
+      env: {DATABASE_URL: null}
+jobs:
+  populate:
+    stage: beforeReady
+    needs: [{target: db, condition: healthy}]
+    seed:
+      database: db
+      user: shop
+      name: shop
+      seed: 7                       # same seed, same rows. `sbx up --seed 8` changes them
+      rows: 20
+      tables:
+        public.accounts: {app: true}                          # the app creates its own logins
+        public.audit_log: {skip: "Written by a trigger on orders"}
+        public.orders: {rows: 50}
+  create-login:
+    stage: afterReady
+    needs: [populate]
+    argv: [node, scripts/create-test-login.js]
+    environment:
+      LOGIN: "${identities.lark.username}"
+      LOGIN_EMAIL: "${identities.lark.email}"
+      LOGIN_PASSWORD: "${identities.lark.password}"
+environment:
+  - services: [web]
+    bind:
+      DATABASE_URL: "postgres://shop:${generated.db-password}@127.0.0.1:${services.db.hostPort}/shop"
+  - services: [db]
+    bind:
+      POSTGRES_PASSWORD: "${generated.db-password}"

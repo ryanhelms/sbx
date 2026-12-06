@@ -1,0 +1,71 @@
+{
+  "apiVersion": "sandbox/v1alpha1",
+  "source": {
+    "kind": "overlay"
+  },
+  "services": {
+    "sessions": {
+      "run": "container",
+      "workload": {
+        "image": "redis:7"
+      },
+      "endpoint": {
+        "port": 6379
+      },
+      "probe": {
+        "kind": "argv",
+        "argv": [
+          "redis-cli",
+          "ping"
+        ]
+      },
+      "engineOptions": {
+        "docker": {
+          "memory": "64m"
+        }
+      }
+    },
+    "queue": {
+      "run": "container",
+      "workload": {
+        "image": "redis:7"
+      },
+      "endpoint": {
+        "port": 6379
+      },
+      "probe": {
+        "kind": "argv",
+        "argv": [
+          "redis-cli",
+          "ping"
+        ]
+      },
+      "engineOptions": {
+        "docker": {
+          "memory": "256m"
+        }
+      }
+    },
+    "limits": {
+      "run": "container",
+      "workload": {
+        "image": "redis:7"
+      },
+      "endpoint": {
+        "port": 6379
+      },
+      "probe": {
+        "kind": "argv",
+        "argv": [
+          "redis-cli",
+          "ping"
+        ]
+      },
+      "engineOptions": {
+        "docker": {
+          "memory": "64m"
+        }
+      }
+    }
+  }
+}

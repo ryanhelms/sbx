@@ -1,0 +1,23 @@
+# What Compose cannot say: the schema mount, two environment decisions and the seed job.
+# v1alpha2 is used for the read-only mount that hands the schema to the image.
+apiVersion: sandbox/v1alpha2
+source: {kind: compose}
+services:
+  db:
+    # The official image runs every *.sql file in this directory when it creates the database.
+    mount: {path: db, target: /docker-entrypoint-initdb.d}
+environment:
+  - services: db
+    keep: [MYSQL_DATABASE, MYSQL_USER]   # literal strings need a decision. The passwords come from the recipe
+jobs:
+  populate:
+    stage: beforeReady
+    needs: [{target: db, condition: healthy}]
+    seed:
+      database: db                  # no `seeder` here: the recipe for mysql:8.4 names it
+      user: depot
+      name: depot
+      rows: 15
+      tables:
+        depot.schema_notes: {skip: "Reference rows come from the schema file"}
+        depot.shipments: {rows: 40}

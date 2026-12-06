@@ -1,0 +1,19 @@
+# The Procfile is the source. An installed reader plug-in turns each row into a workload,
+# and this overlay decides how each one runs.
+apiVersion: sandbox/v1alpha1
+source: {kind: plugin, reader: procfile-reader}
+services:
+  web:
+    run: native
+    argv: [node, server.js]         # a native workload takes its argv from the overlay, not from the reader
+    cwd: .
+    endpoint: {port: auto}
+    probe: {kind: http, url: "${services.web.origin}/ready"}
+  worker:
+    run: native
+    argv: [node, worker.js, --queue, mail]
+    cwd: .
+    needs: [web]
+  release:
+    run: exclude
+    reason: A one-off release command, not a long-running process
