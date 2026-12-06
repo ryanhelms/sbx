@@ -1,9 +1,14 @@
 import { evidenceOf, kinds, reviewTiers, subjectOf, tiers, valuesOf } from './facts.js';
+import { reconcileVersions, versionsAgree } from './versions.js';
 
 const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const kindOrder = Object.keys(kinds);
 const rank = (tier) => tiers.indexOf(tier);
 const sourceOrder = (a, b) => order(a.file, b.file) || a.line - b.line || order(a.detector, b.detector);
+
+// Fields whose values can agree without being equal. `20` and `20.11.1` name the same runtime, and
+// the more specific one is kept.
+const reconcilers = { 'runtime-version': { version: { pick: reconcileVersions, agree: versionsAgree } } };
 
 /** The distinct sources behind some facts, in a stable order. */
 export function evidence(facts) {
@@ -18,6 +23,7 @@ export function evidence(facts) {
  * - Facts with the same kind and subject describe one thing and join up.
  * - The highest tier present wins. Lower facts are kept under `overridden`.
  * - Facts in the winning tier that agree share one result with all of their evidence.
+ * - Runtime versions agree when one continues the other, or satisfies its range. The most specific is kept.
  * - Facts in the winning tier that disagree leave the field open and raise a DETECT_CONFLICT decision.
  *
  * The result depends only on the set of facts, never on their order.
@@ -40,7 +46,10 @@ export function mergeFacts(facts) {
     const conflicts = [];
     for (const name of kinds[group.kind].values) {
       const distinct = new Set(winners.filter((item) => name in item).map((item) => JSON.stringify(item[name])));
-      if (distinct.size === 1) chosen[name] = JSON.parse([...distinct][0]);
+      const values = [...distinct].map((text) => JSON.parse(text));
+      const settled = distinct.size > 1 ? reconcilers[group.kind]?.[name]?.pick(values) : undefined;
+      if (distinct.size === 1) [chosen[name]] = values;
+      else if (settled !== undefined) chosen[name] = settled;
       else if (distinct.size > 1) conflicts.push(name);
     }
     const tier = tiers[top];
@@ -52,7 +61,8 @@ export function mergeFacts(facts) {
       overridden: group.facts.filter((item) => rank(item.tier) > top)
         .map((item) => {
           const values = valuesOf(item);
-          const agrees = Object.entries(values).every(([name, value]) => !(name in chosen) || chosen[name] === value);
+          const agrees = Object.entries(values).every(([name, value]) => !(name in chosen) || chosen[name] === value ||
+            Boolean(reconcilers[group.kind]?.[name]?.agree(chosen[name], value)));
           return { tier: item.tier, detector: item.detector, source: item.source, agrees, ...values };
         })
         .sort((a, b) => rank(a.tier) - rank(b.tier) ||

@@ -1,3 +1,4 @@
+import { lstat, realpath } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { imageSource } from '../images/index.js';
 import { RunError } from './errors.js';
@@ -26,7 +27,23 @@ export function validateContainer(workload) {
   command(workload.entrypoint, workload.location);
 }
 
-export function containerLauncher(run, engine, values, source = imageSource()) {
+// Checked again at the last moment: the granted directory must still be a real directory at its own path.
+async function treeMount(workload, mounts, engine) {
+  if (!workload.mount) return undefined;
+  const mount = mounts?.get(workload.id);
+  const { location } = workload;
+  if (!mount) throw new RunError('TRUST_MOUNT', 'The mount capability is outside the approved grant.', { location });
+  // An engine, built in or a plug-in, is sent a host path only if it declared that it takes one.
+  if (!engine.capabilities?.().includes('mount')) unsupported('This engine cannot mount a directory of the tree.', location);
+  const real = await realpath(mount.source).catch(() => null);
+  if (real !== mount.source || !(await lstat(real)).isDirectory()) {
+    throw new RunError('TRUST_MOUNT', 'The mounted directory changed after it was approved.', { location });
+  }
+  return { source: mount.source, target: mount.target };
+}
+
+// `granted` holds the tree mounts the grant approved, by workload. Without it no host path is ever sent.
+export function containerLauncher(run, engine, values, source = imageSource(), granted) {
   const images = new Map();
   const named = new Map();
   let network;
@@ -72,6 +89,7 @@ export function containerLauncher(run, engine, values, source = imageSource()) {
       const id = await run.create('container', workload.id, {
         image: image.id, argv, entrypoint: workload.entrypoint ?? undefined, env: values.environment(workload),
         network: { id: network, aliases: [workload.id, ...(workload.networkAliases ?? [])] }, mounts,
+        mount: await treeMount(workload, granted, engine),
         endpoints: workload.ports.map(({ target, protocol, bind, published }) =>
           ({ target, protocol, host: bind, port: published })),
         health, engineOptions: workload.engineOptions?.[engine.type],

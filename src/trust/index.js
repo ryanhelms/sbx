@@ -4,7 +4,9 @@ import { commandName } from '../branding.js';
 import { compilePlan } from '../plan/compiler.js';
 import { readTree } from '../tree.js';
 import { builtinProviders } from '../wiring/index.js';
-import { approvedPlugins, requireCapabilities, resolveCapabilities, summarizeCapabilities } from './capabilities.js';
+import {
+  approvedMounts, approvedPlugins, requireCapabilities, resolveCapabilities, summarizeCapabilities,
+} from './capabilities.js';
 import {
   deny, digest, executableIdentity, identifyCheckout, outsideCheckouts, ownedDirectory, resolveExecutableDirectory,
   sameIdentity, verifyLocation,
@@ -173,7 +175,8 @@ async function preflight(options, authority) {
   const capabilities = rows.map(({ capability }) => capability);
   const report = { version, tree: tree.root, grantId, approved: true, capabilities: summarizeCapabilities(capabilities) };
   const executables = capabilities.filter(({ kind }) => kind === 'executable').map(({ id, scope }) => ({ id, ...scope }));
-  return { plan, executables, report, plugins };
+  // Only rows that passed `requireCapabilities` get here, so each mount is one the grant names.
+  return { plan, executables, mounts: approvedMounts(capabilities), report, plugins };
 }
 
 export async function checkTrust(options, authority) {

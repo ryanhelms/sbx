@@ -65,6 +65,9 @@ export function imageParts(image) {
   return { name, tag };
 }
 
+/** An image's repository without registry defaults, tag or digest: `postgres` for `docker.io/library/postgres:16`. */
+export const repository = (image) => image.replace(/^(?:docker\.io\/)?(?:library\/)?/, '').split(/[:@]/)[0];
+
 /** Drops a leading `v` and a trailing `.x`. Returns undefined for a range, a tag name or an expression. */
 export function plainVersion(value) {
   const text = String(value ?? '').trim().replace(/^v(?=\d)/, '').replace(/(?:\.[x*])+$/i, '');

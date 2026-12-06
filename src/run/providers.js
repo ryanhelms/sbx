@@ -15,7 +15,8 @@ import { processAdapter } from './processes.js';
  * - Return exact IDs and ownership marks. Never act on a name alone.
  * - Publish endpoints on 127.0.0.1 only.
  * - Pin the engine identity, and refuse a different engine during a run.
- * - Refuse privileged mode, host networking and host mounts.
+ * - Refuse privileged mode, host networking and host mounts. The one exception is the `mount` capability: a
+ *   single read-only mount of the granted tree directory, which the core sends only when the grant names it.
  * - Take neutral resource requests. No request names an engine's own object, driver or option, except
  *   under `engineOptions`, which the engine checks against its own allow-list.
  * - `plan` reaches nothing. `create` makes exactly what an intent says, or refuses it.
@@ -66,6 +67,8 @@ import { processAdapter } from './processes.js';
  * @property {Record<string, string>} [env]
  * @property {{id: string, aliases: string[]}} network The exact ID of the run's network, and this workload's names on it.
  * @property {Array<{volume: string, target: string, readOnly?: boolean, noCopy?: boolean}>} [mounts] Run volumes by exact ID.
+ * @property {{source: string, target: string}} [mount] With the `mount` capability: the granted directory of the
+ *   tree, by its real absolute path, mounted read-only at `target`. The command starts in `target`.
  * @property {EndpointRequest[]} [endpoints]
  * @property {HealthRequest} [health]
  * @property {object} [engineOptions] The plan's `engineOptions.<type>` for this engine. Checked by the engine's own schema.
@@ -122,7 +125,7 @@ import { processAdapter } from './processes.js';
  */
 
 export const runtimeCapabilities = Object.freeze([
-  'processes', 'containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs', 'find',
+  'processes', 'containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs', 'find', 'mount',
 ]);
 
 /** Methods an opened runtime must have, by the kind of workload it runs. */
@@ -136,7 +139,10 @@ export const runtimeProviders = createRegistry('runtime', ['open']);
 /** The version of every built-in provider type. */
 export const builtinVersion = manifest.version;
 
-const dockerCapabilities = ['containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs', 'find'];
+const engineCapabilities = ['containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs', 'find'];
+// Docker alone mounts a tree directory. Podman sends its volumes as named binds, so its request check
+// cannot tell them from a host path the same way. It does not declare `mount` until it has a check of its own.
+const dockerCapabilities = [...engineCapabilities, 'mount'];
 // Where the engine's API socket is. It is a location: only machine or private settings may set it.
 const socketSettings = {
   type: 'object', additionalProperties: false,
@@ -154,11 +160,11 @@ runtimeProviders.register({
 // Podman serves the Docker API, so it is the Docker adapter with its own identity, options and proof of
 // loopback publication. It has no default socket: a rootless service has one for each user.
 runtimeProviders.register({
-  type: 'podman', version: builtinVersion, workloads: 'container', capabilities: dockerCapabilities,
+  type: 'podman', version: builtinVersion, workloads: 'container', capabilities: engineCapabilities,
   settings: socketSettings,
   locations: ['socket'],
   engineOptions: podmanEngineOptions,
-  open: ({ socket } = {}) => ({ type: 'podman', capabilities: () => [...dockerCapabilities], ...podmanBackend(socket) }),
+  open: ({ socket } = {}) => ({ type: 'podman', capabilities: () => [...engineCapabilities], ...podmanBackend(socket) }),
 });
 
 runtimeProviders.register({
@@ -212,6 +218,8 @@ const methodFor = { exec: 'exec', state: 'state', logs: 'logs', images: 'image',
 export function supports(engine, capability) {
   if (!engine) return false;
   if (typeof engine.capabilities === 'function') return engine.capabilities().includes(capability);
+  // Mounting a host directory is never assumed. An engine has it only by saying so.
+  if (capability === 'mount') return false;
   const method = methodFor[capability];
   return method ? typeof engine[method] === 'function' : true;
 }
@@ -221,12 +229,13 @@ export function requiredCapabilities(plan) {
   const needs = new Map();
   const need = (capability, workload) => { if (!needs.has(capability)) needs.set(capability, workload); };
   const containers = plan.capabilities?.containers ?? [];
-  for (const { id, ports, storage } of containers) {
+  for (const { id, ports, storage, mount } of containers) {
     need('containers', id);
     need('networks', id);
     need('images', id);
     if (ports?.length) need('publish', id);
     if (storage?.length) need('volumes', id);
+    if (mount) need('mount', id);
   }
   for (const { id, probe } of plan.capabilities?.probes ?? []) {
     if (containers.some((container) => container.id === id) && !probe?.disabled) need('state', id);

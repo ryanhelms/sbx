@@ -27,6 +27,7 @@ export const capabilityMethods = Object.freeze({
   state: ['state'],
   logs: ['logs'],
   find: ['find'],
+  mount: ['plan', 'create'],
 });
 
 // One approved tree, with a private run store per call. Each store has its own store ID.

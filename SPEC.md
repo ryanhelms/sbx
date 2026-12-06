@@ -18,11 +18,11 @@ Use the runtime files in a chosen directory to start a separate development inst
 
 ## Detection
 
-`detect` reads facts from the files a repo already holds. It runs only when asked, writes nothing and runs no repo code. The other commands don't use it yet.
+`detect` reads facts from the files a repo already holds. It runs only when asked, writes nothing and runs no repo code. Only `init --detect` uses its facts.
 
 - A detector is `{ type, tiers, files, detect({ files, present }) }`. `files` lists the patterns it wants. The core walks the tree once, does every read and hands a detector only the text of matching files. `present` lists patterns for files that matter by name only. The core names them and never opens them. A detector never touches the filesystem, a process or the network.
 - A fact has a `kind`, the fields that name its subject, the fields it claims, a `tier`, the `detector` and a `source` with `file`, `line` and an optional short `quote`. Environment facts hold key names only. Check every fact against `schema/facts-v1alpha1.json`, the tiers its detector declared and the files it was given. Leave out a fact that fails and report a warning.
-- The tiers are `declared`, `configured`, `inferred` and `suggested`, highest first. Merge facts with the same kind and subject. The highest tier wins and lower facts stay as `overridden` with their evidence. Agreeing facts in the winning tier share one result with all evidence. Disagreeing facts in the winning tier become a `DETECT_CONFLICT` decision that lists the candidates. Never pick one. Mark `inferred` and `suggested` results for review. Keep the output order fixed.
+- The tiers are `declared`, `configured`, `inferred` and `suggested`, highest first. Merge facts with the same kind and subject. The highest tier wins and lower facts stay as `overridden` with their evidence. Agreeing facts in the winning tier share one result with all evidence. Disagreeing facts in the winning tier become a `DETECT_CONFLICT` decision that lists the candidates. Never pick one. Runtime versions are compared as ranges: `20` and `20.11.1` agree, and so do `>=20` and `20.11`. Keep the most specific exact version with the evidence of both. Two versions that don't overlap, or two ranges with no exact version, still disagree. Mark `inferred` and `suggested` results for review. Keep the output order fixed.
 - The first detectors are `compose` (declared, through the Compose reader), `dev-containers` (declared), `github-actions-services` and `gitlab-ci-services` (declared services, configured runtime versions), `package-manifests` (configured, with inferred service needs from client libraries), `lockfile-hints` (inferred) and `procfile` (declared). Name a service after its recipe when one matches the image.
 - The later detectors are:
 
@@ -43,6 +43,48 @@ Use the runtime files in a chosen directory to start a separate development inst
 - Bound the scan: 20,000 entries, depth 16, 512 KiB per file, a 256 KiB prefix of a lockfile, 8 MiB in total, 2,000 facts, 500 files for one detector and 10 seconds. Report a reached limit as `DETECT_LIMIT` under `limits.hit`.
 - In a monorepo, several app folders are a `DETECT_CONFLICT` decision of kind `app`. Workspace members count as app folders. `--app <directory>` selects one.
 - Print `{ version, tree, facts, decisions, warnings, skipped, limits }`. Exit 0 for a complete report, 1 for an open decision or a reached limit, and 2 for invalid input.
+
+## From facts to a draft overlay
+
+`init --detect [--write]` runs detection, scans the machine, matches each need and drafts an overlay. It installs nothing, pulls nothing and starts nothing. Plain `init` is unchanged.
+
+- **Machine scan.** Report `{ version, engines, runtimes, managers, images }`. Ask the bound engine for its identity and its local images, as `providers test` does. Ask each known runtime and package manager for its version with a fixed name and a fixed argument. Take a tool only from an absolute `PATH` folder outside the tree, and pass over a file or link that leads into the tree. Run it from `/` without a shell, with a time limit, bounded output and a cleaned environment that tells version managers not to download. Never run anything from the repo. The scan is a function of its inputs, so a test passes a fake machine.
+- **Matching.** Record for each choice the rule, the facts and what the scan showed.
+
+  | Rule | When | Result |
+  | --- | --- | --- |
+  | `declared-image` | A file names the app's image. | Container from that image. |
+  | `native-runtime` | The app has a start command and its runtime is installed at a version the repo accepts. | Native. Bind a known dev server's port flag to the run's port. |
+  | `runtime-image` | The runtime is missing or wrong, the runtime image is local and the engine has `mount`. | Container with the app folder mounted read-only. Always the decision `DETECT_MOUNT`. |
+  | `service-recipe` | A recipe covers the backing service. | Container at the named version with the recipe's generated password. |
+  | `service-image` | No recipe covers it. | Container from the named image. |
+  | `service-nearest` | The named version is not local and another version is. | The nearest local version. Always the decision `DETECT_VERSION_NEAREST`. |
+  | `job-app-runner` | A migration or seed job has a plain command. | A `beforeReady` job in the app's runner that needs the database. |
+  | `env-connection` | An env key names exactly one detected service. | Bind it to the run's address for that service. |
+
+- **Decisions.** A need with no safe match is a decision with a code: `DETECT_RUNTIME_MISSING`, `DETECT_RUNTIME_VERSION`, `DETECT_IMAGE_NOT_LOCAL`, `DETECT_VERSION_NEAREST`, `DETECT_MOUNT`, `DETECT_COMMAND`, `DETECT_JOB`, `DETECT_EXTERNAL_API`, `DETECT_ENVIRONMENT`, or `PROVIDER_UNBOUND` with a setup hint when no engine answers. Never pull an image or install a runtime to settle one.
+- **Draft.** Emit a `sandbox/v1alpha2` overlay as text. Each line that comes from a file carries a comment with the file, the line and the tier. Mark a guess with `REVIEW:` and an open decision with `DECISION NEEDED`. Write env key names, typed references and `${generated.<name>}`. Never write a value read from an env file or a CI variable.
+- **Output.** Print `{ version: 1, tree, apiVersion, file, draft, overlay, proposal, matching, decisions, unresolved, machine, warnings, limits }`. `--write` creates `.sbx/sandbox.yaml` with mode `0600` and never replaces a file. Any overlay already in the tree stops it with `CONFIG_EXISTS`.
+- **After the write.** The plan compiles from the overlay alone. Detection is not run again. Discovery finds `.sbx/sandbox.yaml` when the root holds no `sandbox.yaml`.
+
+### `sandbox/v1alpha2`
+
+`sandbox/v1alpha2` adds four things to `sandbox/v1alpha1`. A `v1alpha1` overlay is read as before and compiles to the same plan.
+
+- `source: {kind: detected}` marks a self-contained overlay drafted from facts. Each service is its own workload. The env keys its rules bind are declared for it.
+- `environment[].services` may be a list of workload IDs, each selected exactly.
+- `${generated.<name>}` is a random value made for each run, 24 bytes as hex, shared by every use of the name. The run's secret source makes it. Allow it in environment values only. Keep it out of the plan, the grant and every report, and redact it from logs.
+- `services.<id>.mount: {path, target}` asks for the `mount` capability.
+
+### The `mount` capability
+
+A container may be given one host path: a directory of the tree, read-only.
+
+- The plan holds `{kind: tree, path, target, readOnly: true}`. `path` is a real directory in the tree with no link in it. Refuse a build, and a volume at or under `target`.
+- Trust review lists a `mount` row with the real host directory. Refuse a run whose grant lacks that exact row with `TRUST_MOUNT`. Check the directory again just before the container is created.
+- An engine has `mount` only by listing it. Refuse a plan that needs it on another engine with `PROVIDER_CAPABILITY`. Docker lists it. Podman does not, because its volumes are already sent as binds. A runtime plug-in is never sent a mount request unless it declares the capability.
+- The core sends the engine one `mount: {source, target}` request field, only for a granted workload. Docker turns it into exactly one read-only bind and starts the command in `target`. Its request and intent checks refuse any other bind. `engineOptions` never carries a mount.
+- State the risk where it is proposed: the container can read every file in that directory, and a read-only tree limits what the app can do.
 
 ## The alpha schema
 
@@ -189,7 +231,7 @@ All lifecycle commands accept `--tree` for workspace scoping. Once a run exists,
 
 | Command | Result |
 | --- | --- |
-| `doctor`, `init` | Report prerequisites for the selected profile. Print a suggested overlay and unresolved decisions. `init --write` creates a new file without overwriting existing config. |
+| `doctor`, `init` | Report prerequisites for the selected profile. Print a suggested overlay and unresolved decisions. `init --write` creates a new file without overwriting existing config. `init --detect` drafts the overlay from detected facts and the machine scan. |
 | `validate`, `plan --explain` | Compile without running code. `--config` selects a caller-provided, data-only overlay. Show the full inventory, profile, dispositions, replaced fields and runtime capability requests. Redact secrets and opaque input values by default. |
 | `trust review`, `trust enroll`, `trust revoke` | Review the canonical plan; install or revoke machine-managed grants through the operator interface. A checkout cannot supply its own trusted policy. |
 | `up` | Recompile, verify grants, allocate, start and wait for required probes. Return the run ID, revision when available, listener origins and status. On failure return the run ID if allocated, the failed step and log location. |
