@@ -13,7 +13,7 @@ import { redactLogStream } from './logs.js';
 import { startGateway } from './gateway.js';
 import { listenerVerifier, ownershipCode } from './ownership.js';
 import { edgesOf, prepareRuntime, targetOf } from './preflight.js';
-import { processAdapter } from './processes.js';
+import { runtimeProviders } from './providers.js';
 import { automaticPort, dockerHealth, probeEndpoint, problem, untilReady } from './probes.js';
 import { openRunStore, runVersion, scopedTree } from './store.js';
 import { superviseRun } from './supervisor.js';
@@ -52,7 +52,7 @@ export async function listRuns({ store: path, tree: input, clock = Date.now, all
 }
 
 export function runWorkloads(options, authority, runtime) {
-  const processes = processAdapter();
+  const processes = runtimeProviders.get('native').open();
   const verifyListener = listenerVerifier(runtime.verifyListener);
   return superviseRun(options, authority, {
     ...runtime, managed: true, processes, preflight: (plan, executables) => prepareRuntime(plan, executables, runtime.engine),

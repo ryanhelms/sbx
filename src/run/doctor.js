@@ -1,6 +1,6 @@
 import { compilePlan } from '../plan/compiler.js';
-import { dockerBackend } from './docker.js';
 import { RunError } from './errors.js';
+import { missingCapabilities, runtimeProviders } from './providers.js';
 
 export async function doctor(options) {
   const plan = await compilePlan(options);
@@ -23,10 +23,13 @@ export async function doctor(options) {
     if (socket === undefined) {
       prerequisites.push({ id: 'docker', status: 'missing', code: 'ENGINE_SOCKET_REQUIRED' });
     } else {
-      const engine = dockerBackend(socket);
+      const engine = runtimeProviders.get('docker').open({ socket });
       try {
         await engine.identify();
-        prerequisites.push({ id: 'docker', status: 'ready' });
+        const missing = missingCapabilities(plan, engine);
+        prerequisites.push(missing.length
+          ? { id: 'docker', status: 'missing', code: 'PROVIDER_CAPABILITY', missing }
+          : { id: 'docker', status: 'ready' });
       } catch (error) {
         if (!(error instanceof RunError)) throw error;
         prerequisites.push({ id: 'docker', status: 'missing', code: error.code, message: error.message });

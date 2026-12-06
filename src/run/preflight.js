@@ -3,6 +3,7 @@ import { isWithin } from '../files.js';
 import { validateContainer } from './containers.js';
 import { fixtureFields } from './exports.js';
 import { validateProbe } from './probes.js';
+import { supports } from './providers.js';
 import { references, unsupported } from './values.js';
 
 export const edgesOf = (workload) => [...workload.dependencies, ...workload.references];
@@ -98,7 +99,7 @@ export function prepareRuntime(plan, executables, engine) {
     if (job?.status === 'conditional') unsupported('Set a default for the conditional job input.', location);
     if (job?.seed) {
       if (completed.has(job.seed.database)) unsupported('The seed database container must keep running.', location);
-      if (!engine?.exec) unsupported('Seeding requires container exec on the accepted local engine.', location);
+      if (!supports(engine, 'exec')) unsupported('Seeding requires container exec on the accepted local engine.', location);
       continue;
     }
     if (workload.role === 'job' && endpoint) unsupported('A one-shot native job cannot publish an endpoint.', location);
@@ -107,7 +108,7 @@ export function prepareRuntime(plan, executables, engine) {
       if (!engine) unsupported('Provide an explicitly accepted Docker socket for container workloads.', location);
       validateContainer(workload);
       if ((completed.has(id) || probe?.kind === 'argv' || probe && !probe.kind && !probe.disabled &&
-          probe.test?.[0] !== 'NONE') && !engine.state) unsupported('This engine cannot report workload state.', location);
+          probe.test?.[0] !== 'NONE') && !supports(engine, 'state')) unsupported('This engine cannot report workload state.', location);
       if (completed.has(id) && workload.ports.length) unsupported('A one-shot container cannot publish an endpoint.', location);
     } else {
       if (endpoint && (endpoint.bind !== '127.0.0.1' || endpoint.port !== 'auto' || endpoint.protocol !== 'tcp')) {
