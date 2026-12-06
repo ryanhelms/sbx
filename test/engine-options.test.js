@@ -169,13 +169,13 @@ test('the overlay takes engine options per workload, checks each against its eng
   const bare = await compilePlan({ tree: f.tree });
   assert.ok(!('warnings' in bare) && bare.workloads.every((workload) => !('engineOptions' in workload)));
 
-  await f.overlay({ lamp: { engineOptions: { docker: tuning, kubernetes: { resources: { cpu: '500m', memory: 'synthetic-512Mi' } } } } });
+  await f.overlay({ lamp: { engineOptions: { docker: tuning, nomad: { resources: { cpu: '500m', memory: 'synthetic-512Mi' } } } } });
   const plan = await compilePlan({ tree: f.tree });
   const [lamp, moth] = plan.workloads;
-  assert.deepEqual(lamp.engineOptions, { docker: tuning, kubernetes: { resources: { cpu: '500m', memory: 'synthetic-512Mi' } } });
+  assert.deepEqual(lamp.engineOptions, { docker: tuning, nomad: { resources: { cpu: '500m', memory: 'synthetic-512Mi' } } });
   assert.ok(!('engineOptions' in moth));
   assert.deepEqual(plan.warnings.map(({ code, workload, engine, location: { file } }) => [code, workload, engine, file]),
-    [['ENGINE_OPTIONS_IGNORED', 'lamp', 'kubernetes', 'sandbox.yaml']]);
+    [['ENGINE_OPTIONS_IGNORED', 'lamp', 'nomad', 'sandbox.yaml']]);
   assert.ok(plan.warnings[0].location.line > 1);
   // Everything else in the plan is as without them.
   const { warnings, ...rest } = plan;
@@ -188,7 +188,7 @@ test('the overlay takes engine options per workload, checks each against its eng
   assert.equal(JSON.stringify(walkPlan(plan, { raw: (data, at) => void seen.push([at.join('.'), data]) })), JSON.stringify(plan));
   assert.ok(seen.some(([at, data]) => at === 'workloads.lamp.engineOptions.docker.ulimits.nofile.hard' && data === 4096));
   const report = planReport(plan, true);
-  assert.deepEqual(report.workloads[0].engineOptions.kubernetes, { resources: { cpu: '[redacted]', memory: '[redacted]' } });
+  assert.deepEqual(report.workloads[0].engineOptions.nomad, { resources: { cpu: '[redacted]', memory: '[redacted]' } });
   assert.deepEqual(Object.keys(report.workloads[0].engineOptions.docker), Object.keys(tuning));
   assert.ok(!JSON.stringify(report).includes('synthetic-512Mi'));
   assert.deepEqual(report.warnings, plan.warnings);
@@ -242,7 +242,7 @@ test('engine options are part of what trust reviews: a change needs a new grant'
   assert.equal((await checkTrust({ tree: f.tree }, f.authority)).approved, true);
 
   for (const changed of [{ docker: { memory: '1g' } }, { docker: { memory: '512m', user: '0' } },
-    { docker: { memory: '512m' }, kubernetes: { hostNetwork: true } }]) {
+    { docker: { memory: '512m' }, nomad: { hostNetwork: true } }]) {
     await f.overlay({ lamp: { engineOptions: changed } });
     await assert.rejects(checkTrust({ tree: f.tree }, f.authority), { code: 'TRUST_ENGINE_OPTIONS' }, JSON.stringify(changed));
   }

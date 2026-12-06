@@ -21,8 +21,10 @@ export const capabilityMethods = Object.freeze({
   containers: ['plan', 'create', 'inspect', 'start', 'remove'],
   networks: ['plan', 'create', 'inspect', 'remove'],
   volumes: ['plan', 'create', 'inspect', 'remove'],
+  'scoped-volumes': ['plan', 'create', 'inspect', 'remove'],
   images: ['image'],
   publish: ['start'],
+  forward: ['start', 'forward'],
   exec: ['exec'],
   state: ['state'],
   logs: ['logs'],
@@ -160,11 +162,14 @@ function containerSuite({ describe, it, before, after }, name, {
     }
 
     const loopback = (target, port = 'auto') => ({ target, protocol: 'tcp', host: '127.0.0.1', port });
+    // An engine with scoped volumes keeps a volume inside one run network, so the request names it.
+    const within = (network) => (has('scoped-volumes') ? { network: { id: network } } : undefined);
 
     // The same logical names in every run: a private network, an optional volume and one workload.
     async function launch(run, engine, { volume = false, start = false, ...settings } = {}) {
       const network = await run.create('network', 'private');
-      const mounts = volume && has('volumes') ? [{ volume: await run.create('volume', 'scratch'), target: '/scratch' }] : [];
+      const scratch = volume && has('volumes') ? await run.create('volume', 'scratch', within(network)) : undefined;
+      const mounts = scratch ? [{ volume: scratch, target: '/scratch' }] : [];
       const container = await run.create('container', 'lamp', await workloadRequest(engine, network, { mounts, ...settings }));
       const publications = start ? await run.startContainer(container) : undefined;
       return { network, container, publications };
@@ -333,7 +338,7 @@ function containerSuite({ describe, it, before, after }, name, {
       const bare = await stranger(engine, record, 'network', {});
       const network = await stranger(engine, record, 'network', elsewhere);
       const strangers = [bare, network,
-        ...(has('volumes') ? [await stranger(engine, record, 'volume', stale)] : []),
+        ...(has('volumes') ? [await stranger(engine, record, 'volume', stale, within(network.id))] : []),
         await stranger(engine, record, 'workload', stale, await workloadRequest(engine, network.id))];
       for (const { kind, id, stamp } of strangers) {
         const own = record.resources.find((resource) => resource.kind === kind);
@@ -464,7 +469,7 @@ function containerSuite({ describe, it, before, after }, name, {
         const token = randomUUID();
         return { ...request, kind, name: objectName(record, { token }), marks: marks(record, { token }) };
       };
-      return [named('network'), ...(has('volumes') ? [named('volume')] : []),
+      return [named('network'), ...(has('volumes') ? [named('volume', within(network))] : []),
         named('workload', await workloadRequest(engine, network, {
           env: { LAMP: 'lit' }, endpoints: has('publish') ? [loopback(8093)] : [],
         }))];

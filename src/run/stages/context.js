@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { containerLauncher } from '../containers.js';
+import { forwarders } from '../forwards.js';
 import { references, runtimeValues } from '../values.js';
 
 export const evidenceLifetime = 4_000;
@@ -24,9 +25,10 @@ export function createContext({ plan, executables, plugins, run, prepared, log }
   const values = runtimeValues(plan, workloads, endpoints, listeners, fixtures, runtime.secrets);
   const passwords = [...Object.values(values.identities).map(({ password }) => password), ...values.secrets];
   const redact = (value) => passwords.reduce((text, password) => text.replaceAll(password, '[redacted]'), value);
-  const containers = containerLauncher(run, engine, values, undefined, prepared.mounts);
   const cancel = new AbortController();
   const signal = runtime.signal ? AbortSignal.any([cancel.signal, runtime.signal]) : cancel.signal;
+  const containers = containerLauncher(run, engine, values, undefined, prepared.mounts,
+    forwarders({ run, engine, processes, signal }));
   const home = join(run.workPath, 'home');
   const tmp = join(run.workPath, 'tmp');
   const configuration = comparable(plan);

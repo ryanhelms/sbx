@@ -459,16 +459,16 @@ test('providers ls lists every port, its types, the instances and where each bin
   assert.deepEqual(listed.ignored.map(({ port, path, source }) => [port, path, source.layer, source.line]),
     [['seeder', 'bindings.seeder', 'shared', 4]]);
 
-  // With the real registry `kubernetes` is not a type yet. The port reports the error and the rest still lists.
-  await env.repo(shared, 'bindings:\n  runtime: {type: kubernetes}\n');
+  // With the real registry `nomad` is not a type. The port reports the error and the rest still lists.
+  await env.repo(shared, 'bindings:\n  runtime: {type: nomad}\n');
   const { exitCode, result } = await sbx('providers', 'ls', '--tree', env.tree, '--json');
   assert.equal(exitCode, 0);
   assert.deepEqual(result.ports[0], {
-    port: 'runtime', configurable: true, types: ['docker', 'podman'], bound: null,
-    error: { code: 'PROVIDER_UNKNOWN', message: 'No runtime provider is named "kubernetes". Known: docker, native, podman.',
+    port: 'runtime', configurable: true, types: ['docker', 'kubernetes', 'podman'], bound: null,
+    error: { code: 'PROVIDER_UNKNOWN', message: 'No runtime provider is named "nomad". Known: docker, kubernetes, native, podman.',
       location: { file: shared, line: 3, column: 3 } },
   });
-  assert.deepEqual(result.instances.filter(({ known }) => !known).map(({ name }) => name), ['kind-dev']);
+  assert.deepEqual(result.instances.filter(({ known }) => !known).map(({ name }) => name), []);
   const flagged = await sbx('providers', 'ls', '--tree', env.tree, '--docker-socket', '/flag.sock');
   assert.deepEqual(flagged.result.ports[0].bound.source, { layer: 'flag', flag: '--docker-socket' });
   assert.deepEqual(flagged.result.instances.find(({ name }) => name === 'docker').options, { socket: '/flag.sock' });

@@ -33,6 +33,7 @@ export async function startWorkload(ctx, workload, previousPort) {
   if (workload.run === 'container') {
     const launched = await containers.start(workload, workloadHealth(workload, values));
     current.id = launched.id;
+    if (launched.forwards) current.forwards = launched.forwards;
     const mapped = launched.publications.map((binding) => makeEndpoint(workload, binding));
     endpoints.set(id, mapped);
     current.endpoint = workload.probe?.kind === 'tcp'

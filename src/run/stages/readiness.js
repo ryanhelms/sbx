@@ -45,7 +45,8 @@ export function inspectPublication(ctx, id, current, health) {
   return run.inspectResource('container', current.id, (expected, summary) => {
     const currentPorts = (summary.ports ?? []).filter(({ PublicPort }) => PublicPort !== undefined);
     const published = endpoints.get(id) ?? [];
-    if (summary.running && (currentPorts.length !== published.length || published.some((binding) =>
+    // A forwarded endpoint is sbx's own process, so the engine reports no publication to compare.
+    if (!current.forwards && summary.running && (currentPorts.length !== published.length || published.some((binding) =>
       !currentPorts.some((port) => binding.port === port.PublicPort && binding.host === port.IP &&
         binding.target === port.PrivatePort && binding.protocol === port.Type)))) {
       return { changedPublication: true };
@@ -66,6 +67,7 @@ export async function inspect(ctx, workload, current, attempt) {
     if (!visible || visible.changedPublication) return problem('RESOURCE_MISSING', id);
     if (!visible.running) return problem('WORKLOAD_EXITED', id, visible.exitCode);
     if (health && visible.health !== 'healthy') return problem('PROBE_FAILED', id);
+    if (current.forwards) await ctx.containers.restore(current.id, current.forwards);
   }
   const ownership = await nativeOwnershipFailure(ctx, id, current,
     current.readyAt === undefined ? 0 : supervisionAge);
@@ -90,9 +92,13 @@ export async function inspect(ctx, workload, current, attempt) {
 
 export async function nativeOwnershipFailure(ctx, id, current, maxAge = 0) {
   const { verifyListener, signal } = ctx;
-  if (!current.child || !current.endpoint) return;
+  // A native workload owns its endpoint. A forwarded endpoint belongs to the forwarder that sbx started.
+  const owners = current.child && current.endpoint ? [[current.child, current.endpoint.port]]
+    : (current.forwards ?? []).map(({ child, port }) => [child, port]);
+  if (!owners.length) return;
   try {
-    if (await verifyListener(current.child, current.endpoint.port, signal, maxAge)) {
+    const owned = await Promise.all(owners.map(([child, port]) => verifyListener(child, port, signal, maxAge)));
+    if (owned.every(Boolean)) {
       current.ownershipFailure = undefined;
       return;
     }

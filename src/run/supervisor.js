@@ -155,6 +155,7 @@ function journalController(store, record, engine, emit) {
         return serialize(async () => {
           if (!kinds.includes(kind) || typeof logical !== 'string') throw new TypeError('Invalid journal resource.');
           await pinEngine();
+          if (kind === 'volume' && request?.network) await verified('network', request.network.id);
           if (kind === 'container' && request) {
             await verified('network', request.network?.id);
             for (const { volume } of request.mounts ?? []) await verified('volume', volume);

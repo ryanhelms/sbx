@@ -84,7 +84,12 @@ async function probe(wiring, instance) {
     runtime = openInstance(wiring, instance);
     if (!runtime) return { ...result, status: 'missing', code: 'ENGINE_SOCKET_REQUIRED' };
     if (typeof runtime.capabilities === 'function') result.capabilities = runtime.capabilities();
-    if (typeof runtime.identify === 'function') return { ...result, status: 'ready', identity: await runtime.identify() };
+    if (typeof runtime.identify === 'function') {
+      const identity = await runtime.identify();
+      // An engine may say more about itself, such as which local cluster tool it found and what it cannot enforce.
+      const details = typeof runtime.describe === 'function' ? await runtime.describe() : undefined;
+      return { ...result, status: 'ready', identity, ...(details && { details }) };
+    }
     return provider.workloads !== 'native' || ['darwin', 'linux'].includes(process.platform)
       ? { ...result, status: 'ready' } : { ...result, status: 'missing', code: 'NATIVE_PLATFORM_UNSUPPORTED' };
   } catch (error) {

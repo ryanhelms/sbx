@@ -36,16 +36,21 @@ function boundPlugins(plan, authority) {
     .map(({ port, name, version, sha256 }) => ({ capability: { kind: 'plugin', id: name, scope: { kind: port, version, sha256 } } }));
 }
 
+// The type and version, and each program the provider starts, by path and SHA-256.
 const pinned = (providers) => Object.fromEntries(Object.entries(providers)
-  .map(([port, { type, version }]) => [port, { type, version }]));
+  .map(([port, { type, version, executables }]) => [port, { type, version, ...(executables && { executables }) }]));
 
 // A grant written before providers were recorded stands for the built-in types at this version.
 function requireProviders(providers, approved = pinned(builtinProviders())) {
-  for (const [port, { type, version }] of Object.entries(providers)) {
+  for (const [port, { type, version, executables }] of Object.entries(providers)) {
     const granted = approved[port];
     if (granted?.type !== type || granted.version !== version) {
       deny('TRUST_PROVIDER', `The ${port} provider is ${type} ${version ?? 'with no version'}, which the grant does not ` +
         `cover${granted ? `. It approved ${granted.type} ${granted.version ?? 'with no version'}` : ''}. Review the plan again.`);
+    }
+    if (!sameIdentity(granted.executables ?? null, executables ?? null)) {
+      deny('TRUST_PROVIDER', `A program the ${port} provider starts differs from the one the grant pinned by path and ` +
+        'SHA-256. Review the plan again.');
     }
   }
 }
@@ -130,7 +135,8 @@ export async function reviewTrust(options, authority) {
     ...(rendered && { frontend: { type: rendered.id, ...rendered.scope } }),
     linkedRoots: policy.linkedRoots, executableDirs: policy.executableDirs, grantStore: policy.store.path,
     providers: Object.fromEntries(Object.entries(providers)
-      .map(([port, { instance, type, version: release }]) => [port, { type, version: release, instance }])),
+      .map(([port, { instance, type, version: release, executables }]) =>
+        [port, { type, version: release, instance, ...(executables && { executables }) }])),
     capabilities: summarizeCapabilities(policy.capabilities),
   };
 }

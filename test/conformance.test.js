@@ -51,6 +51,25 @@ runtimeConformance('podman', {
   timeout: 180_000,
 });
 
+// Needs a local cluster that holds busybox:1.37 on its nodes, such as one made by kind. SBX_TEST_KUBECTL is the
+// absolute path of kubectl, SBX_TEST_KUBE_CONTEXT the context, and SBX_TEST_KUBECONFIG an optional kubeconfig.
+runtimeConformance('kubernetes', {
+  skip: process.env.SBX_TEST_KUBERNETES !== '1' && 'set SBX_TEST_KUBERNETES=1 to use a local Kubernetes cluster',
+  open: () => runtimeProviders.get('kubernetes').open({
+    kubectl: process.env.SBX_TEST_KUBECTL, context: process.env.SBX_TEST_KUBE_CONTEXT,
+    ...(process.env.SBX_TEST_KUBECONFIG && { kubeconfig: process.env.SBX_TEST_KUBECONFIG }),
+  }),
+  image: 'busybox:1.37',
+  engineOptions: { resources: { cpu: '100m', memory: '64Mi', limits: { memory: '96Mi' } } },
+  unsafeOptions: [
+    { privileged: true }, { hostNetwork: true }, { hostPID: true }, { hostIPC: true }, { hostPath: '/' },
+    { hostPort: 8093 }, { capabilities: { add: ['SYS_ADMIN'] } }, { securityContext: { privileged: true } },
+    { serviceAccountName: 'default' }, { nodeSelector: { 'kubernetes.io/hostname': 'x' } }, { runtimeClassName: 'x' },
+    { labels: { 'io.sandbox.run': 'x' } }, { resources: { limits: { 'nvidia.com/gpu': '1' } } },
+  ],
+  timeout: 600_000,
+});
+
 runtimeConformance('native', { workloads: 'native', open: () => runtimeProviders.get('native').open() });
 
 // Source reader port.
