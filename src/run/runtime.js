@@ -1,12 +1,13 @@
 import { mkdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { openCheckControl } from './checks.js';
+import { openControl } from './control.js';
+import { RunError } from './errors.js';
 import { listenerVerifier, ownershipCode } from './ownership.js';
 import { prepareRuntime } from './preflight.js';
 import { runtimeProviders } from './providers.js';
 import { buildBatch, reload, signatures } from './stages/builds.js';
 import { executeChecks } from './stages/checks.js';
-import { captureContainerLogs, createContext, publish } from './stages/context.js';
+import { captureContainerLogs, createContext, liveStatus, publish } from './stages/context.js';
 import { startControl } from './stages/lifecycle.js';
 import { launchListeners } from './stages/listeners.js';
 import { awaitReadiness, checkDependencies, health } from './stages/readiness.js';
@@ -14,7 +15,7 @@ import { start } from './stages/start.js';
 import { openRunStore, runVersion, scopedTree } from './store.js';
 import { superviseRun } from './supervisor.js';
 
-function publicRun(record, now) {
+export function publicRun(record, now) {
   const { id, generation, revision, status, tree, createdAt, expiresAt, summary } = record;
   const result = { id, generation, revision, tree, createdAt, expiresAt, ...summary, status };
   if (['ready', 'degraded'].includes(status) &&
@@ -50,10 +51,23 @@ export function runWorkloads(options, authority, runtime) {
 async function execute(checked, options, authority, runtime, processes, verifyListener) {
   const ctx = createContext(checked, options, authority, runtime, processes, verifyListener);
   const { plan, run, order, workloads, builds, live, listeners, seeds, values, containers, cancel, signal, home, tmp } = ctx;
-  let stopChecks;
+  let stopControl;
+  let checkable = false;
   const control = startControl(ctx);
 
   try {
+    stopControl = await openControl(run, signal, {
+      check: async (batchSignal) => {
+        if (!checkable) throw new RunError('CHECK_UNAVAILABLE', 'The run is not ready for checks.');
+        return { checks: await executeChecks(ctx, batchSignal) };
+      },
+      status: () => ({ status: liveStatus(ctx) }),
+      // Stops the run as a stop file does, once the reply that accepts the request has left.
+      drain(_signal, replied) {
+        replied.then(() => cancel.abort());
+        return { accepted: true };
+      },
+    });
     await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(tmp, { mode: 0o700 })]);
     if (plan.identities?.length) await run.saveIdentities(values.identities);
     await launchListeners(ctx);
@@ -80,8 +94,7 @@ async function execute(checked, options, authority, runtime, processes, verifyLi
     }
     signal.throwIfAborted();
     const status = ctx.buildFailure ? 'degraded' : 'ready';
-    stopChecks = await openCheckControl(run, signal, (batchSignal) => executeChecks(ctx, batchSignal));
-    signal.throwIfAborted();
+    checkable = true;
     await publish(ctx, status, ctx.buildFailure ? 'BUILD_FAILED' : null);
     await ctx.onReady?.({
       version: runVersion, id: run.id, generation: run.generation, status,
@@ -118,7 +131,7 @@ async function execute(checked, options, authority, runtime, processes, verifyLi
     if (seeds.size && !ctx.lastSummary) await publish(ctx, 'starting', 'RUN_CANCELLED');
   } finally {
     cancel.abort();
-    await Promise.all([stopChecks?.(), ...[...listeners.values()].map(({ close }) => close())]);
+    await Promise.all([stopControl?.(), ...[...listeners.values()].map(({ close }) => close())]);
     await control;
     await captureContainerLogs(ctx, true);
   }

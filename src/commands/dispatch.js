@@ -24,7 +24,7 @@ function accepts(command, values, positionals) {
 }
 
 // Runs one command line against the registry and returns the process exit code. A command's
-// positionals are the words after its name.
+// positionals are the words after its name. A command that streams writes its own lines with `out`.
 export async function dispatch(registry, argv, { launcher, out = console.log, err = console.error } = {}) {
   const usage = usageText(registry);
   let command;
@@ -38,7 +38,7 @@ export async function dispatch(registry, argv, { launcher, out = console.log, er
     if (registry.has(name)) command = registry.get(name);
     if (!command || !accepts(command, values, positionals)) throw new DiscoveryError('INVALID_ARGUMENT', usage);
     const print = (result) => out(JSON.stringify(result, null, 2));
-    const result = await command.execute({ values, positionals, launcher, print });
+    const result = await command.execute({ values, positionals, launcher, print, out });
     const exitCode = command.exitCode?.(result) ?? 0;
     if (result !== undefined) print(result);
     return exitCode;

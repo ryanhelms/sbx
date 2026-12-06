@@ -8,9 +8,9 @@ const runId = { min: 0, max: 1 };
 const failed = (result) => (result?.issues?.length || result?.results?.some(({ issues }) => issues.length) ||
   result?.checks?.some(({ status }) => status === 'failed') ? 1 : 0);
 
-async function execute(type, { values, positionals: [id], launcher, print }) {
+async function execute(type, { values, positionals: [id], launcher, print, out }) {
   const { runCommand } = await import('../run/cli.js');
-  return runCommand(type, values, id, launcher, print);
+  return runCommand(type, values, id, launcher, print, out);
 }
 
 const run = (command) => ({
@@ -39,6 +39,7 @@ export const runCommands = [
     options: { ...store, all: flag },
     validate: (values) => !(values.all && values.tree),
   },
+  { type: 'status', usage: [`status [<run-id>] ${scope} [--watch]`], options: { ...store, watch: flag }, positionals: runId },
   { type: 'check', usage: [`check [<run-id>] ${scope}`], options: store, positionals: runId },
   { type: 'logins', usage: [`logins [<run-id>] ${scope}`], options: store, positionals: runId },
   { type: 'logs', usage: [`logs <run-id> ${scope}`], options: store, positionals: { min: 1 } },

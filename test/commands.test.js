@@ -13,7 +13,8 @@ import { RunError } from '../src/run/errors.js';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const bin = join(project, 'bin', 'sbx.js');
-const names = ['inventory', 'doctor', 'validate', 'plan', 'init', 'trust', 'up', 'ls', 'check', 'logins', 'logs', 'down', 'gc', 'recipes'];
+const names = ['inventory', 'doctor', 'validate', 'plan', 'init', 'trust', 'up', 'ls', 'status', 'check', 'logins', 'logs', 'down', 'gc',
+  'recipes'];
 
 const help = `Usage:
   sbx inventory [--tree <directory>] [--compose <file>]
@@ -28,6 +29,7 @@ const help = `Usage:
   sbx up [--grant-store <directory>] [--run-store <directory>] [--tree <directory>] [--config <file>]
       [--profile <name>] [--docker-socket <path>] [--seed <number>]
   sbx ls [--run-store <directory>] [--tree <directory> | --all]
+  sbx status [<run-id>] [--run-store <directory>] [--tree <directory>] [--watch]
   sbx check [<run-id>] [--run-store <directory>] [--tree <directory>]
   sbx logins [<run-id>] [--run-store <directory>] [--tree <directory>]
   sbx logs <run-id> [--run-store <directory>] [--tree <directory>]
@@ -52,7 +54,7 @@ async function run(registry, ...argv) {
 test('the registry lists the built-in commands, each with its own flags, usage and execution', () => {
   assert.deepEqual(commands.list().map(({ type }) => type), names);
   assert.deepEqual(commands.types(), [...names].sort());
-  assert.equal(builtinCommands.length, 14);
+  assert.equal(builtinCommands.length, 15);
   const fallbacks = Object.values(failures);
   for (const command of commands.list()) {
     assert.equal(commands.get(command.type), command);
@@ -66,7 +68,7 @@ test('the registry lists the built-in commands, each with its own flags, usage a
   const fallback = (type) => commands.get(type).failure.code;
   assert.equal(fallback('inventory'), 'DISCOVERY_FAILED');
   assert.equal(fallback('trust'), 'TRUST_FAILED');
-  for (const type of ['up', 'ls', 'logs', 'logins', 'check', 'down', 'gc']) assert.equal(fallback(type), 'RUN_FAILED');
+  for (const type of ['up', 'ls', 'status', 'logs', 'logins', 'check', 'down', 'gc']) assert.equal(fallback(type), 'RUN_FAILED');
   for (const type of ['doctor', 'validate', 'plan', 'init', 'recipes']) assert.equal(fallback(type), 'PLAN_FAILED');
   assert.deepEqual(Object.keys(commands.get('recipes').options), ['tree']);
   assert.deepEqual(commands.get('trust').actions, ['review', 'enroll', 'check', 'revoke']);
@@ -107,6 +109,8 @@ test('each command rejects flags, positionals and values outside its own rules b
     ['ls', '--grant-store', 'grants'], ['check', '--all'], ['check', 'a', 'b'], ['logs'], ['logs', '--profile', 'dev', 'a'.repeat(8)],
     ['logins', '--docker-socket', 'docker.sock'], ['down', '--apply'], ['down', '--config', 'sandbox.yaml'], ['gc', 'a'.repeat(8)],
     ['gc', '--all'], ['doctor', '--run-store', 'runs'], ['doctor', '--linked-root', 'roots'],
+    ['status', 'a', 'b'], ['status', '--all'], ['status', '--apply'], ['status', '--docker-socket', 'docker.sock'],
+    ['status', '--watch=yes'], ['status', '--grant-store', 'grants'], ['check', '--watch'], ['down', '--watch'],
   ];
   for (const argv of rejected) {
     assert.deepEqual(await run(commands, ...argv), {
@@ -145,6 +149,9 @@ test('the executable accepts each command with the flags its rules allow', async
   assert.deepEqual(accepted(['ls'], 0).runs, []);
   assert.deepEqual(accepted(['gc', '--apply', '--docker-socket', join(directory, 'none.sock')], 0).candidates, []);
   accepted(['check'], 2, 'RUN_NOT_FOUND');
+  accepted(['status'], 2, 'RUN_NOT_FOUND');
+  accepted(['status', 'a'.repeat(8), '--watch', '--tree', tree], 2, 'RUN_NOT_FOUND');
+  accepted(['status', '--watch', '--run-store', runs], 2, 'RUN_NOT_FOUND');
   accepted(['logins', 'a'.repeat(8), '--tree', tree], 2, 'RUN_NOT_FOUND');
   accepted(['logs', 'a'.repeat(8)], 2, 'RUN_NOT_FOUND');
   accepted(['down', '--docker-socket', join(directory, 'none.sock')], 2, 'RUN_NOT_FOUND');
