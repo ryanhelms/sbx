@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -9,49 +8,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { RunError } from '../src/run/errors.js';
 import { enrollTrust, reviewTrust } from '../src/trust/index.js';
+import { FakeEngine } from './conformance/fakes.js';
 
 const launcher = fileURLToPath(new URL('../bin/sbx.js', import.meta.url));
 const compose = 'services:\n  lantern:\n    image: busybox:1.37\n';
 const now = Date.UTC(2026, 0, 1);
-
-class FakeEngine {
-  identity = 'engine-one';
-  objects = new Map();
-  mutations = [];
-  calls = [];
-  offline = false;
-  lostReply = false;
-  beforeCreate = async () => {};
-
-  async identify() {
-    this.calls.push('identify');
-    if (this.offline) throw Object.assign(new Error('Unavailable'), { code: 'ENGINE_UNAVAILABLE' });
-    return this.identity;
-  }
-
-  async create(kind, { labels }) {
-    await this.beforeCreate();
-    const id = randomBytes(32).toString('hex');
-    this.objects.set(id, { kind, id, labels, name: 'identical-display-name' });
-    this.mutations.push(['create', id]);
-    if (this.lostReply) throw new Error('Lost create reply');
-    return { id };
-  }
-
-  async inspect(kind, id) {
-    this.calls.push(['inspect', id]);
-    const item = this.objects.get(id);
-    return item?.kind === kind ? item : null;
-  }
-
-  async remove(kind, id, expected) {
-    const live = this.objects.get(id);
-    assert.equal(live.kind, kind);
-    assert.deepEqual(live.labels, expected.labels);
-    this.mutations.push(['remove', id]);
-    this.objects.delete(id);
-  }
-}
 
 async function fixture(t, document = compose, enroll = true) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'workbench-journal-')));
