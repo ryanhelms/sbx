@@ -1,0 +1,6 @@
+{
+  "apiVersion": "recipe/v1alpha1",
+  "image": "postgres",
+  "generated": [{ "key": "POSTGRES_PASSWORD", "bytes": 24, "encoding": "hex" }],
+  "seeder": "postgres"
+}

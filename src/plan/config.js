@@ -2,7 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import Ajv from 'ajv';
 import schema from '../../schema/sandbox-v1alpha1.json' with { type: 'json' };
-import { decodeYaml } from '../compose/yaml.js';
+import { decodeYaml, toData } from '../compose/yaml.js';
 import { DiscoveryError } from '../errors.js';
 import { confinedPath, isWithin, readText } from '../files.js';
 
@@ -16,12 +16,6 @@ export function fail(code, message, location) {
 
 export const entries = (value) => Object.entries(value ?? {});
 export const own = (object, key) => Object.hasOwn(object ?? {}, key) ? object[key] : undefined;
-
-function toData(node) {
-  if (node.kind === 'mapping') return Object.fromEntries(Array.from(node.entries, ([key, value]) => [key, toData(value)]));
-  if (node.kind === 'sequence') return node.items.map(toData);
-  return node.value;
-}
 
 function nodeAt(node, path) {
   for (const key of path) {

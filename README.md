@@ -90,6 +90,18 @@ after approval.
 | `redis` | Use the image defaults. The recipe has no generated environment inputs. |
 | `postgres` | Generate a 24-byte hex test password under `POSTGRES_PASSWORD` when Compose and the overlay leave the key undeclared. A declared source key still needs an environment decision. |
 
+Recipes are data, checked against [`schema/recipe-v1alpha1.json`](schema/recipe-v1alpha1.json).
+A repo can add its own as YAML or JSON files under `.sbx/recipes/`. A repo recipe
+beats a built-in one for the same image, and a recipe limited to a tag with
+`tags` beats one for every tag. Two repo recipes for the same image and tags are
+an error. Every value a recipe generates appears in the plan, so a changed
+recipe needs a new trust review. A recipe may also describe `ports`, a `probe`,
+`storage` paths, `connection` strings and a `seeder`. The plan applies
+`generated` today, and the other fields are listed for later use.
+
+`recipes` lists the built-in recipes. `recipes --tree <directory>` adds the
+repo's recipes and shows which recipe each image in the source matched.
+
 In the overlay-free [kiln fixture](test/fixtures/kiln/compose.yaml), the plan
 classifies `kiln` and `glaze` as containers. `kiln` waits for `glaze` to be
 healthy, maps target port 8090 to an assigned port on `127.0.0.1`, and keeps

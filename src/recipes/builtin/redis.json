@@ -1,0 +1,5 @@
+{
+  "apiVersion": "recipe/v1alpha1",
+  "image": "redis",
+  "generated": []
+}
