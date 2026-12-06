@@ -1,13 +1,28 @@
+import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
+import { evidenceChecks } from '../conformance/evidence.js';
+import { runCheck, runSuite } from '../conformance/harness.js';
+import { recipeChecks } from '../conformance/recipes.js';
+import { pluginRuntimeChecks } from '../conformance/runtime.js';
+import { pluginSeederChecks } from '../conformance/seeder.js';
+import { checkLocations, checkRows } from '../conformance/source.js';
 import { DiscoveryError } from '../errors.js';
+import { loadRecipes, packSource } from '../recipes/index.js';
+import { maxStatement } from '../seed/client.js';
+import { runnerLimits } from './check-runner.js';
+import { pluginEvidence } from './evidence.js';
+import { readManifest } from './manifest.js';
 import { pluginProvider } from './provider.js';
-import { installedPlugin, storeVersion } from './store.js';
+import { inventoryRows } from './reader.js';
+import { packProvider } from './recipe-pack.js';
+import { openPluginRuntime } from './runtime.js';
+import { installedPlugin, recordConformance, storeVersion, suiteVersion } from './store.js';
 
 /**
- * The seam for port conformance suites. A suite is `async (session, plugin) => checks`, where each
- * check is `{ id, status: 'passed' | 'failed', code?, message? }`. Register one per plug-in kind,
- * for example `conformanceSuites.set('reader', readerSuite)`. `plugin test` runs it after the
- * generic checks below. No suite is registered yet, so the report says `unavailable`.
+ * A seam for further checks. A suite is `async (session, plugin) => checks`, where each check is
+ * `{ id, status: 'passed' | 'failed', code?, message? }`. Register one per plug-in kind, for
+ * example `conformanceSuites.set('reader', mySuite)`. `plugin test` runs it beside the port's own
+ * conformance checks below.
  */
 export const conformanceSuites = new Map();
 
@@ -40,11 +55,106 @@ const generic = [
   }],
 ];
 
-/** Starts an installed plug-in and runs the checks that need no repo. Used by `plugin test`. */
+// Opens the plug-in for one piece of work and always closes it.
+async function using(provider, effect) {
+  const session = await provider.open();
+  try {
+    return await effect(session);
+  } finally {
+    await session.close();
+  }
+}
+
+/**
+ * The conformance checks of each port, as `plugin test` runs them on a plug-in. Each returns the
+ * check results and says in `skipped` which parts of the port's full suite it could not run.
+ * The checks themselves live in src/conformance/, where the test suite uses them too.
+ */
+const portSuites = {
+  async reader(provider) {
+    const skipped = ['Sample trees, malformed input and paths that leave the tree: the core opens the files for a reader, and a ' +
+      'plug-in ships no sample trees.'];
+    const checks = await using(provider, async (session) => {
+      const files = Object.fromEntries(session.manifest.reads.map((name) => [name, '']));
+      const reply = await session.read({ files }).catch((error) => {
+        if (error.code !== 'PLUGIN_ERROR') throw error;
+      });
+      if (!reply) {
+        skipped.push('Row checks: the reader refuses empty files.');
+        return [];
+      }
+      return [await runCheck('conformance/rows', () => {
+        const result = { workloads: inventoryRows(reply, files, provider.type), storage: [] };
+        checkRows(result);
+        checkLocations(result, files);
+      })];
+    });
+    return { checks, skipped };
+  },
+  async 'recipe-pack'(provider) {
+    const pack = packProvider(provider);
+    const suite = recipeChecks(provider.type, {
+      provider: { ...pack, type: packSource }, load: (root) => loadRecipes(root, { packs: [{ ...pack, type: provider.type }] }),
+    });
+    return { checks: await runSuite(suite), skipped: [] };
+  },
+  async runtime(provider) {
+    const { capabilities } = await readManifest(provider.installed.directory);
+    const suite = pluginRuntimeChecks(provider.type, {
+      open: () => openPluginRuntime(provider, capabilities),
+      offers: (method) => using(provider, (session) => session.offers(method)),
+    });
+    return {
+      checks: await runSuite(suite),
+      skipped: ['The workload lifecycle, crash recovery and loopback connections: they need an image on a real engine. ' +
+        'Run runtimeConformance from test/conformance/runtime.js against the engine.'],
+    };
+  },
+  async seeder(provider) {
+    const checks = await using(provider, (session) => runSuite(pluginSeederChecks(provider.type, {
+      maxArgumentBytes: maxStatement,
+      build: async (op, params) => (await session.seed({ op, phase: 'build', ...params })).argv,
+      parse: (op, params, output) => session.seed({ op, phase: 'parse', ...params, output }),
+    })));
+    return {
+      checks,
+      skipped: ['Table order, row limits, the report and cancellation: the core runs these steps itself for every seeder.',
+        'Scripted database answers: they need a dialect fixture. See seederConformance in test/conformance/seeder.js.'],
+    };
+  },
+  async evidence(provider) {
+    // The suite starts a real guarded listener, so the plug-in is asked about this machine.
+    const source = pluginEvidence(provider, { callMs: 8_000 });
+    try {
+      return { checks: await runSuite(evidenceChecks(provider.type, { source, platform: process.platform })), skipped: [] };
+    } finally {
+      await source.close();
+    }
+  },
+  async check(provider) {
+    const checks = await using(provider, async (session) => [
+      await runCheck('conformance/repeatable', async () => {
+        const sample = { id: 'sample', status: 200, body: '' };
+        assert.deepEqual(await session.check(sample), await session.check(sample), 'the same response gets the same answer');
+      }),
+      await runCheck('conformance/largest-body',
+        () => session.check({ id: 'sample', status: 200, body: 'x'.repeat(runnerLimits.bodyBytes) })),
+    ]);
+    return { checks, skipped: ['The request, its timeout and the identity of the target: the core makes every request itself.'] };
+  },
+};
+
+/**
+ * Starts an installed plug-in, runs the checks that need no repo and then the conformance checks
+ * of its port. A plug-in that passes them all is recorded as passed for its directory hash and
+ * the suite version. Only then can a plan, a recipe or a binding select it. Used by `plugin test`.
+ */
 export async function testPlugin(storePath, name, options) {
   const plugin = await installedPlugin(storePath, name);
   const { kind, version, sha256 } = plugin;
+  const provider = pluginProvider(plugin, options);
   const checks = [];
+  const skipped = [];
   const record = async (id, effect) => {
     try {
       await effect();
@@ -58,7 +168,7 @@ export async function testPlugin(storePath, name, options) {
   };
   let session;
   // Covers the directory hash, the start, the protocol version and the methods of the port.
-  if (await record('initialize', async () => { session = await pluginProvider(plugin, options).open(); })) {
+  if (await record('initialize', async () => { session = await provider.open(); })) {
     let suite = [];
     try {
       for (const [id, check] of [...generic, ...selfChecks[kind] ?? []]) await record(id, () => check(session));
@@ -73,10 +183,23 @@ export async function testPlugin(storePath, name, options) {
         });
       }
     }
+    // The port's checks start the plug-in again, the way the port itself would.
+    if (checks.every(({ status }) => status === 'passed')) {
+      try {
+        const port = await portSuites[kind](provider);
+        checks.push(...port.checks);
+        skipped.push(...port.skipped);
+      } catch (error) {
+        if (!(error instanceof DiscoveryError)) throw error;
+        checks.push({ id: 'conformance', status: 'failed', code: error.code, message: error.message });
+      }
+    }
     checks.push(...suite);
   }
+  const selectable = checks.length > 0 && checks.every(({ status }) => status !== 'failed');
+  if (selectable) await recordConformance(storePath, plugin);
   return {
-    version: storeVersion, name, kind, pluginVersion: version, sha256, checks,
-    conformance: conformanceSuites.has(kind) ? 'ran' : 'unavailable',
+    version: storeVersion, name, kind, pluginVersion: version, sha256, checks, conformance: 'ran', suite: suiteVersion, skipped,
+    selectable,
   };
 }

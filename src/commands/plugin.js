@@ -11,12 +11,17 @@ export const pluginCommands = [{
   actions: ['add', 'ls', 'remove', 'test'],
   validate: (_values, [action, target]) => (action === 'ls') === (target === undefined),
   async execute({ values: { 'plugin-store': path }, positionals: [action, target] }) {
-    const { addPlugin, listPlugins, removePlugin, storeVersion: version } = await import('../plugins/store.js');
+    const { addPlugin, conformancePassed, listPlugins, removePlugin, storeVersion: version } = await import('../plugins/store.js');
     switch (action) {
       case 'add':
         return { version, added: await addPlugin(path, target) };
       case 'ls':
-        return { version, plugins: await listPlugins(path) };
+        // `tested` says whether plugin test passed for these files, which makes the plug-in selectable.
+        return {
+          version,
+          plugins: await Promise.all((await listPlugins(path))
+            .map(async (plugin) => ({ ...plugin, tested: await conformancePassed(path, plugin) }))),
+        };
       case 'remove':
         return { version, removed: await removePlugin(path, target) };
       case 'test': {

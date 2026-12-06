@@ -1,0 +1,7 @@
+# plugins/procfile-reader/sbx-plugin.yaml
+apiVersion: sbx.plugin/v1alpha1
+name: procfile-reader
+kind: reader
+version: 0.1.0
+command: [node, main.js]
+reads: [Procfile]

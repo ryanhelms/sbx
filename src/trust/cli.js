@@ -24,7 +24,9 @@ export async function trustCommand(action, options, launcher) {
   const authority = { grantStore, pluginStore, linkedRoots, executableDirs, launcher };
   // A grant covers the providers this machine binds for the tree, as `up` will resolve them.
   if (action !== 'revoke') {
-    authority.providers = (await resolveProviders({ tree: plan.tree, profile: plan.profile })).records;
+    const bound = await resolveProviders({ tree: plan.tree, profile: plan.profile, pluginStore });
+    authority.providers = bound.records;
+    authority.plugins = bound.plugins;
   }
   switch (action) {
     case 'review':

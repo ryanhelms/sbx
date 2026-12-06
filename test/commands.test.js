@@ -47,7 +47,7 @@ const help = `Usage:
   sbx plugin test <name> [--plugin-store <directory>]
 
 Grant store defaults to ~/.sbx-grants. Run store defaults to ~/.sbx-runs.
-Plug-in store defaults to ~/.config/sbx/plugins. Commands that compile a plan also take --plugin-store.
+Plug-in store defaults to ~/.config/sbx/plugins. Commands that compile a plan or resolve providers also take --plugin-store.
 Use sbx ls to find the run ID when several runs match a tree.
 Command results use versioned JSON. Errors and progress go to stderr.`;
 
@@ -82,7 +82,7 @@ test('the registry lists the built-in commands, each with its own flags, usage a
   assert.deepEqual(commands.get('plugin').actions, ['add', 'ls', 'remove', 'test']);
   for (const type of ['up', 'ls', 'status', 'logs', 'logins', 'check', 'down', 'gc']) assert.equal(fallback(type), 'RUN_FAILED');
   for (const type of ['doctor', 'validate', 'plan', 'init', 'recipes', 'providers', 'config']) assert.equal(fallback(type), 'PLAN_FAILED');
-  assert.deepEqual(Object.keys(commands.get('recipes').options), ['tree']);
+  assert.deepEqual(Object.keys(commands.get('recipes').options), ['tree', 'plugin-store']);
   assert.deepEqual(commands.get('trust').actions, ['review', 'enroll', 'check', 'revoke']);
 });
 

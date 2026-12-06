@@ -6,7 +6,7 @@ import { startProcess, waitCommand } from './commands.js';
 import { timeout } from './context.js';
 
 export async function runJob(ctx, workload, current, settings = {}) {
-  const { jobs, run, options, seeds, live, plan, engine, signal, redact, values, jobStates, clock } = ctx;
+  const { jobs, run, options, seeds, live, plan, plugins, engine, signal, redact, values, jobStates, clock } = ctx;
   const job = jobs.get(workload.id);
   const event = job?.seed ? 'seed' : 'job';
   let result;
@@ -27,7 +27,7 @@ export async function runJob(ctx, workload, current, settings = {}) {
         });
         if (!owned) throw problem('RESOURCE_MISSING', job.seed.database);
         return engine.exec(database.id, owned, argv, command);
-      }, signal, job.timeoutMs);
+      }, signal, job.timeoutMs, plugins);
       result = { code: 0 };
     } catch (error) {
       signal.throwIfAborted();

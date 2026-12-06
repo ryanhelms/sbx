@@ -15,7 +15,7 @@ import { pluginLimits, startPlugin } from '../src/plugins/host.js';
 import { readManifest } from '../src/plugins/manifest.js';
 import { pluginProvider, pluginRegistry } from '../src/plugins/provider.js';
 import { ports } from '../src/plugins/protocol.js';
-import { addPlugin, installedPlugin, listPlugins } from '../src/plugins/store.js';
+import { addPlugin as install, installedPlugin, listPlugins, recordConformance } from '../src/plugins/store.js';
 import { hashTree } from '../src/plugins/tree.js';
 import { readSource, sourceReaders } from '../src/sources/index.js';
 import { defaultPluginStore } from '../src/stores.js';
@@ -26,6 +26,14 @@ const bin = join(project, 'bin', 'sbx.js');
 const fixtures = join(project, 'test', 'fixtures', 'plugins');
 const procfile = join(fixtures, 'procfile-reader');
 const overlay = { apiVersion: 'sandbox/v1alpha1', source: { kind: 'plugin', reader: 'procfile-reader' } };
+
+// These tests are about the host. Each install is marked as passed, as `plugin test` would mark it.
+// The conformance gate has its own tests in plugin-kinds.test.js.
+async function addPlugin(store, directory) {
+  const plugin = await install(store, directory);
+  await recordConformance(store, plugin);
+  return plugin;
+}
 
 async function sandbox(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'sbx-plugins-')));
@@ -87,16 +95,17 @@ test('add, ls, test and remove manage the machine store, and a repo can only ask
   assert.deepEqual((await readdir(store)).sort(), ['procfile-reader', 'procfile-reader.json']);
   assert.deepEqual((await readdir(added.directory)).sort(), ['main.js', 'sbx-plugin.yaml']);
   assert.equal((await hashTree(added.directory)).sha256, sha256);
-  assert.deepEqual((await cli('plugin', 'ls', ...flags)).result, { version: 1, plugins: [added] });
+  assert.deepEqual((await cli('plugin', 'ls', ...flags)).result, { version: 1, plugins: [{ ...added, tested: false }] });
   assert.equal((await cli('plugin', 'add', procfile, ...flags)).error.code, 'PLUGIN_EXISTS');
 
   const tested = await cli('plugin', 'test', 'procfile-reader', ...flags);
   assert.equal(tested.exitCode, 0);
   assert.deepEqual(tested.result, {
     version: 1, name: 'procfile-reader', kind: 'reader', pluginVersion: '0.1.0', sha256,
-    checks: ['initialize', 'unknown-method', 'read-repeatable', 'shutdown'].map((id) => ({ id, status: 'passed' })),
-    conformance: 'unavailable',
+    checks: ['initialize', 'unknown-method', 'read-repeatable', 'shutdown', 'conformance/rows'].map((id) => ({ id, status: 'passed' })),
+    conformance: 'ran', suite: 1, skipped: tested.result.skipped, selectable: true,
   });
+  assert.equal(tested.result.skipped.length, 1);
 
   const { exitCode, result: plan } = await cli('plan', '--explain', '--tree', tree, ...flags);
   assert.equal(exitCode, 0);
@@ -324,7 +333,8 @@ test('add refuses links, special files, oversize trees and manifests that reach 
     ['env-variant', manifest({ reads: ['config/.env.local'] }), 'PLUGIN_INVALID'],
     ['parent-read', manifest({ reads: ['../Procfile'] }), 'PLUGIN_INVALID'],
     ['protocol', manifest({ protocolVersion: 2 }), 'PLUGIN_VERSION'],
-    ['runtime', manifest({ kind: 'runtime', reads: undefined }), 'PLUGIN_UNSUPPORTED'],
+    ['runtime', manifest({ kind: 'runtime', reads: undefined }), 'PLUGIN_INVALID'],
+    ['reader-capabilities', manifest({ capabilities: ['containers'] }), 'PLUGIN_INVALID'],
   ];
   for (const [name, change, code] of refused) {
     await assert.rejects(addPlugin(store, await copy(name, change)), { code }, name);
@@ -395,7 +405,8 @@ test('plugin test reports each failed check and leaves a named seam for conforma
   assert.deepEqual(report.checks.map(({ id, status, code }) => [id, status, code]), [
     ['initialize', 'passed', undefined], ['unknown-method', 'passed', undefined], ['read-repeatable', 'failed', 'PLUGIN_PROTOCOL'],
   ]);
-  assert.equal(report.conformance, 'unavailable');
+  assert.equal(report.conformance, 'ran');
+  assert.equal(report.selectable, false);
   const lingering = await testPlugin((await faulty(t, 'linger')).store, 'faulty-reader', { limits: { shutdownMs: 300 } });
   assert.deepEqual(lingering.checks.at(-1).code, 'PLUGIN_TIMEOUT');
 
@@ -462,6 +473,9 @@ test('a plan that uses a reader plug-in shows it in the review and pins its hash
   assert.equal(JSON.parse(denied.stderr).error.code, 'TRUST_PLUGIN');
   await assert.rejects(readdir(marker), { code: 'ENOENT' });
 
+  // The changed plug-in must pass its port's tests again before a new review can use it.
+  await assert.rejects(reviewTrust({ tree }, authority), { code: 'PLUGIN_UNTESTED', plugin: 'procfile-reader' });
+  assert.equal((await cli('plugin', 'test', 'procfile-reader', ...cliArgs)).exitCode, 0);
   const second = await reviewTrust({ tree }, authority);
   assert.notEqual(second.reviewId, review.reviewId);
   await assert.rejects(enrollTrust({ tree }, authority, review.reviewId), { code: 'TRUST_REVIEW_CHANGED' });

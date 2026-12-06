@@ -1,11 +1,11 @@
 import { failures, text } from './options.js';
 
 const scope = '[--tree <directory>] [--profile <name>] [--docker-socket <path>]';
-const options = { tree: text, profile: text, 'docker-socket': text };
+const options = { tree: text, profile: text, 'docker-socket': text, 'plugin-store': text };
 
 async function wiring(values) {
   const { engineFlags } = await import('../wiring/index.js');
-  const layers = { tree: values.tree, profile: values.profile, flags: engineFlags(values) };
+  const layers = { tree: values.tree, profile: values.profile, flags: engineFlags(values), pluginStore: values['plugin-store'] };
   return { report: await import('../wiring/report.js'), layers };
 }
 

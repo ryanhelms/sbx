@@ -3,15 +3,15 @@ import { readTree } from '../tree.js';
 import { listRecipes } from './index.js';
 
 // Without a tree, the result lists the built-in recipes. With one, it adds the repo's own
-// recipes and shows which recipe each image in the source matched.
-export async function recipeReport({ tree } = {}) {
+// recipes and the installed recipe packs, and shows which recipe each image in the source matched.
+export async function recipeReport({ tree, 'plugin-store': store } = {}) {
   if (tree === undefined) return listRecipes();
   const { root } = await readTree(tree);
   let workloads = [];
   try {
-    ({ inventory: { workloads } } = await compilePlan({ tree, draft: true }));
+    ({ inventory: { workloads } } = await compilePlan({ tree, draft: true, 'plugin-store': store }));
   } catch (error) {
     if (error.code !== 'COMPOSE_NOT_FOUND') throw error;
   }
-  return listRecipes({ root, workloads });
+  return listRecipes({ root, workloads, plugins: { store, roots: [root] } });
 }

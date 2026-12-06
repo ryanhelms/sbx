@@ -1,9 +1,8 @@
 import { resolve } from 'node:path';
 import { DiscoveryError } from '../errors.js';
-import { confinedPath, isWithin, readText } from '../files.js';
+import { confinedPath, readText } from '../files.js';
 import { fail } from './errors.js';
-import { pluginRegistry } from './provider.js';
-import { openPluginStore } from './store.js';
+import { selectPlugin } from './provider.js';
 
 const maxFileBytes = 512 * 1024;
 
@@ -27,7 +26,7 @@ async function gather(root, reads) {
 
 // Turns the reply into the inventory rows every reader returns. The schema already bounded the
 // reply. These checks need the request: a row must point into a file the plug-in was sent.
-function rows(reply, files, name) {
+export function inventoryRows(reply, files, name) {
   const ids = new Set();
   return reply.workloads.map(({ id, argv, image, location: { file, line, column = 1 } }) => {
     if (ids.has(id) || !Object.hasOwn(files, file)) {
@@ -47,19 +46,8 @@ function rows(reply, files, name) {
  * The source reader port, filled by an installed reader plug-in. The overlay names the reader. The
  * machine's store supplies it. `plugins.pins` holds the versions a grant approved, when one applies.
  */
-export async function pluginSourceReader(root, { reader: name, location }, { store: storePath, roots = [root], ...options } = {}) {
-  const store = await openPluginStore(storePath);
-  // A checkout cannot bring its own store, or it would install plug-ins by being cloned.
-  if (store && roots.some((checkout) => isWithin(checkout, store))) {
-    fail('PLUGIN_STORE', 'Keep the plug-in store outside the checkout.', { location });
-  }
-  const readers = await pluginRegistry(store ?? storePath, 'reader', options);
-  if (!readers.has(name)) {
-    // A repo can ask for a plug-in by name. Only the machine can install one.
-    fail('PLUGIN_NOT_INSTALLED', `No reader plug-in named "${name}" is installed on this machine. Review it, then run plugin add.`,
-      { location });
-  }
-  const provider = readers.get(name);
+export async function pluginSourceReader(root, { reader: name, location }, { roots = [root], ...options } = {}) {
+  const provider = await selectPlugin('reader', name, { ...options, roots, location });
   return {
     type: name,
     async read() {
@@ -75,7 +63,7 @@ export async function pluginSourceReader(root, { reader: name, location }, { sto
         const { version, sha256 } = provider.plugin;
         return {
           source: { kind: 'plugin', reader: name, version, sha256, reads, files: Object.keys(files) },
-          workloads: rows(reply, files, name), storage: [],
+          workloads: inventoryRows(reply, files, name), storage: [],
         };
       } finally {
         await session.close();

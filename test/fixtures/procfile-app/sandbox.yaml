@@ -1,0 +1,5 @@
+apiVersion: sandbox/v1alpha1
+source: {kind: plugin, reader: procfile-reader}
+services:
+  web: {run: native, argv: [node, server.js]}
+  worker: {run: exclude, reason: not needed here}

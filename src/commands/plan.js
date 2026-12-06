@@ -15,9 +15,9 @@ async function report(values, explain, check) {
 // `validate` also resolves the providers, so a plan the chosen engine cannot run fails before `up`.
 // A process confined to the tree by Node's permission model cannot see machine settings. It
 // validates the plan alone, since guessing the bindings without that file would mislead.
-async function checkProviders(plan, { tree, profile }) {
+async function checkProviders(plan, { tree, profile, 'plugin-store': pluginStore }) {
   const { checkCapabilities, resolveProviders } = await import('../wiring/index.js');
-  const bound = await resolveProviders({ tree, profile }).catch((error) => {
+  const bound = await resolveProviders({ tree, profile, pluginStore }).catch((error) => {
     if (error.code !== 'ERR_ACCESS_DENIED') throw error;
   });
   if (bound) checkCapabilities(plan, bound);

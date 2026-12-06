@@ -5,6 +5,7 @@ import schema from '../../schema/recipe-v1alpha1.json' with { type: 'json' };
 import { decodeYaml, toData } from '../compose/yaml.js';
 import { DiscoveryError } from '../errors.js';
 import { confinedPath, readText } from '../files.js';
+import { recipePacks } from '../plugins/recipe-pack.js';
 import { createRegistry } from '../providers/registry.js';
 import mariadb from './builtin/mariadb.json' with { type: 'json' };
 import mysql from './builtin/mysql.json' with { type: 'json' };
@@ -60,8 +61,8 @@ recipeProviders.register({
   },
 });
 
-// Repo recipes beat packs, and packs beat built-ins. Packs arrive with plug-ins.
-const order = ['repo', 'builtin'];
+// Repo recipes beat packs, and packs beat built-ins. Packs arrive with recipe pack plug-ins.
+export const packSource = 'pack';
 
 const official = (image) => image?.replace(/^(?:docker\.io\/)?library\//, '');
 
@@ -83,7 +84,7 @@ function recipeSet(lists) {
   const seen = new Map();
   const recipes = [];
   for (const [source, list] of lists) {
-    for (const { file, ...recipe } of list) {
+    for (const { file, pack, ...recipe } of list) {
       const key = JSON.stringify([recipe.image, [...(recipe.tags ?? [])].sort()]);
       const previous = seen.get(key);
       if (previous === source) {
@@ -92,7 +93,7 @@ function recipeSet(lists) {
       }
       if (previous) continue; // An earlier source wins.
       seen.set(key, source);
-      recipes.push(Object.freeze({ ...recipe, source, ...(file && { file }) }));
+      recipes.push(Object.freeze({ ...recipe, source, ...(file && { file }), ...(pack && { pack }) }));
     }
   }
   return {
@@ -113,27 +114,37 @@ function recipeSet(lists) {
   };
 }
 
-export async function loadRecipes(root) {
-  const lists = [];
-  for (const type of order) {
-    const list = await recipeProviders.get(type).recipes(root);
-    for (const recipe of list) if (type !== 'repo') checkRecipe(recipe, type);
-    lists.push([type, list]);
+/**
+ * Merges every recipe source for a tree. `plugins` is `{ store, roots, pins }` and adds the recipe
+ * packs installed on this machine. Without it no pack is asked. A pack returns data only: each
+ * recipe passes the same schema as a repo file, and a pack can never replace a repo recipe.
+ * `plugins.packs` gives the packs directly, for `plugin test`.
+ */
+export async function loadRecipes(root, plugins) {
+  const packs = plugins?.packs ?? (plugins ? await recipePacks(plugins) : []);
+  const packed = [];
+  for (const pack of packs) {
+    for (const recipe of await pack.recipes()) packed.push({ ...checkRecipe(recipe, `${pack.type} pack`), pack: pack.type });
   }
-  return recipeSet(lists);
+  const builtin = await recipeProviders.get('builtin').recipes(root);
+  for (const recipe of builtin) checkRecipe(recipe, 'builtin');
+  const set = recipeSet([
+    ['repo', await recipeProviders.get('repo').recipes(root)], ...(packs.length ? [[packSource, packed]] : []), ['builtin', builtin],
+  ]);
+  return { ...set, plugins: packs.map(({ plugin }) => plugin) };
 }
 
 const builtin = recipeSet([['builtin', recipeProviders.get('builtin').recipes().map((recipe) => checkRecipe(recipe, 'builtin'))]]);
 
 export const matchRecipe = (image) => builtin.match(image);
 
-export async function listRecipes({ root, workloads = [] } = {}) {
-  const set = root ? await loadRecipes(root) : builtin;
+export async function listRecipes({ root, workloads = [], plugins } = {}) {
+  const set = root ? await loadRecipes(root, plugins) : builtin;
   return {
     version: 1,
     sources: set.sources,
-    recipes: set.recipes.map(({ image, tags, generated, seeder, ports, probe, storage, connection, source, file }) => ({
-      image, ...(tags && { tags }), source, ...(file && { file }), generated: generated.map(({ key }) => key),
+    recipes: set.recipes.map(({ image, tags, generated, seeder, ports, probe, storage, connection, source, file, pack }) => ({
+      image, ...(tags && { tags }), source, ...(file && { file }), ...(pack && { pack }), generated: generated.map(({ key }) => key),
       ...(seeder && { seeder }), ...(ports && { ports }), ...(probe && { probe }), ...(storage && { storage }),
       ...(connection && { connection: Object.keys(connection).sort() }),
     })),

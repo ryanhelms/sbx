@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { DiscoveryError } from '../errors.js';
 import { inventoryVersion } from '../inventory.js';
+import { selectPlugin } from '../plugins/provider.js';
 import { loadRecipes } from '../recipes/index.js';
 import { readTree } from '../tree.js';
 import { apiVersion, defaultConfig, fail, readOverlay } from './config.js';
@@ -50,13 +51,17 @@ function capabilities(plan) {
   return scopes;
 }
 
-// `plugins` says where reader plug-ins come from: `{ store, pins, roots }`. A command passes its
-// `--plugin-store` flag, and the trust preflight adds the versions the grant approved.
+// `plugins` says where plug-ins come from: `{ store, pins, roots }`. A command passes its
+// `--plugin-store` flag, and the trust preflight adds the versions the grant approved. Every
+// plug-in the plan uses besides its reader is listed under `plugins`, so a grant can pin it.
 export async function compilePlan({
   tree = process.cwd(), compose, config: requestedConfig, profile, draft = false, 'plugin-store': pluginStore,
   plugins = { store: pluginStore },
 } = {}) {
   const workspace = await readTree(tree);
+  plugins = { roots: [workspace.root], ...plugins };
+  const used = new Map();
+  const use = (...items) => items.forEach((plugin) => used.set(plugin.name, plugin));
   const config = await readOverlay(workspace.root, requestedConfig);
   const [inventory, origins] = await createInventory(workspace, config, compose, plugins);
   const defaults = config.data.defaults ?? (inventory.source.kind === 'compose' ? 'compose-local' : 'explicit');
@@ -82,7 +87,8 @@ export async function compilePlan({
   const listeners = readListeners(config);
   const identities = Object.keys(config.data.identities ?? {}).sort();
   const values = valueCompiler(plans, inputs, listeners, new Set(identities));
-  const recipes = await loadRecipes(workspace.root);
+  const recipes = await loadRecipes(workspace.root, plugins);
+  use(...recipes.plugins);
   classifyEnvironment(inventory, plans, config, makeEnvironmentRules(inventory, config), defaults, issues, values, recipes);
   if (issues.length && !draft) {
     const error = new DiscoveryError('UNCOVERED', 'Workload or environment classification is incomplete.', issues[0].location);
@@ -95,11 +101,13 @@ export async function compilePlan({
   await compileListeners(listeners, config, values, workspace.root);
   compileWorkloadValues(plans, values);
   compileOutputs(plans, values);
-  const jobs = await compileJobs(config, plans, inputs, workspace, selected, sources, recipes);
+  const jobs = await compileJobs(config, plans, inputs, workspace, selected, sources, recipes, plugins, use);
   checkGraph(plans, inventory.workloads, profiles, selected, config);
   const routes = compileRoutes(config, plans, sources, listeners, profiles, selected);
   const checks = compileChecks(config, values);
   for (const check of checks) {
+    // A check names its runner. Only the machine installs one, and only a tested one is used.
+    if (check.runner) use((await selectPlugin('check', check.runner, { ...plugins, location: check.location })).plugin);
     for (const edge of check.references) {
       if (!plans.get(edge.target)?.active) fail('INVALID_REFERENCE', 'A check requires an endpoint available in the selected profile.', edge.location);
     }
@@ -114,6 +122,7 @@ export async function compilePlan({
       listeners: [...listeners.values()],
     },
     routes, checks, jobs, ...(identities.length && { identities }), ...(warnings.length && { warnings }),
+    ...(used.size && { plugins: [...used.values()].sort((a, b) => a.name.localeCompare(b.name)) }),
   };
   return { ...plan, capabilities: capabilities(plan) };
 }

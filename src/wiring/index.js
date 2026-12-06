@@ -1,9 +1,10 @@
 import { realpath } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { DiscoveryError } from '../errors.js';
+import { evidenceRegistry, runtimeRegistry } from '../plugins/runtime.js';
 import { isLocated, reopenProvider, requireLocal, requiredCapabilities, runtimeProviders } from '../run/providers.js';
 import { readTree } from '../tree.js';
-import { optionErrors, own, readSettings, schemaLocation } from './settings.js';
+import { machineSettings, optionErrors, own, readSettings, schemaLocation } from './settings.js';
 
 // The composition root. It turns settings into the provider each port uses and remembers where
 // every choice came from. Commands ask here for an engine and never name a tool themselves.
@@ -17,7 +18,25 @@ export const ports = Object.freeze({
   processes: Object.freeze({ needs: 'processes', default: Object.freeze({ type: 'native' }) }),
 });
 
+/**
+ * The evidence port is bound by type name: a platform source or an installed evidence plug-in. An
+ * evidence source has no options, so it needs no instance.
+ */
+export const evidencePort = Object.freeze({
+  name: 'evidence', default: Object.freeze({ type: process.platform === 'linux' ? 'linux' : 'darwin' }),
+});
+
 const fail = (code, message, location) => { throw new DiscoveryError(code, message, location); };
+const untested = ({ type }, location) => fail('PLUGIN_UNTESTED',
+  `The plug-in "${type}" has not passed the conformance tests of its port. Run plugin test ${type}.`, location);
+// A checkout can ask for a provider but cannot grant one. A plug-in is code the machine chose to run,
+// so only machine or private settings may put one on a port.
+const fromRepo = ({ layer, within }) => layer === 'shared' || (layer === 'profile' && within === 'shared');
+function machineOnly(provider, port, source) {
+  if (!provider.plugin || !fromRepo(source)) return;
+  fail('PLUGIN_BINDING', `Shared repo settings cannot bind the ${port} port to the plug-in "${provider.type}". ` +
+    'Bind it in machine or private settings.', locationOf(source));
+}
 const sourceOf = (layer, location) => ({ layer: layer.layer, ...location });
 const locationOf = ({ file, line, column } = {}) => (file === undefined ? undefined : { file, line, column });
 
@@ -73,10 +92,16 @@ const treePath = (tree) => realpath(resolve(tree)).catch((error) => {
  * apply, because they are kept on the machine.
  */
 export async function loadWiring(options = {}) {
-  const { tree = process.cwd(), profile, flags = {}, registry = runtimeProviders, repo = true, ...machine } = options;
+  const { tree = process.cwd(), profile, flags = {}, pluginStore, registry: given, repo = true, ...machine } = options;
   const root = repo ? (await readTree(tree)).root : await treePath(tree);
+  // Plug-ins come from the machine's store, never from the checkout. A caller's own registry has none.
+  const plugins = { store: pluginStore ?? join(dirname(machineSettings(machine)), 'plugins'), roots: [root] };
+  const registry = given ?? await runtimeRegistry(plugins);
   const settings = await readSettings({ root, shared: repo, ...machine });
-  return { root, profile: profile ?? null, flags, registry, settings, instances: readInstances(settings, registry, flags) };
+  return {
+    root, profile: profile ?? null, flags, registry, evidence: await evidenceRegistry(plugins), settings,
+    instances: readInstances(settings, registry, flags),
+  };
 }
 
 // Every layer's answer for one port, highest first.
@@ -95,7 +120,7 @@ function candidates({ settings, profile, flags }, port) {
     const binding = own(layer.data.bindings, port);
     if (binding !== undefined) found.push({ binding, source: sourceOf(layer, layer.at('bindings', port)) });
   }
-  found.push({ binding: ports[port].default, source: { layer: 'builtin' } });
+  found.push({ binding: (ports[port] ?? evidencePort).default, source: { layer: 'builtin' } });
   return found;
 }
 
@@ -119,6 +144,8 @@ export function resolvePort(wiring, port) {
     fail('PROVIDER_UNBOUND', `No provider instance is named "${name}". Define it in machine or private settings.`, location);
   }
   const provider = registry.get(instance.type, locationOf(instance.source) ?? location);
+  machineOnly(provider, port, source);
+  if (provider.untested) untested(provider, location);
   const capabilities = [...provider.capabilities ?? []];
   if (!capabilities.includes(ports[port].needs)) {
     fail('PROVIDER_CAPABILITY', `The ${instance.type} provider "${name}" cannot fill the ${port} port: it lacks ` +
@@ -128,6 +155,19 @@ export function resolvePort(wiring, port) {
   return {
     port, binding, source, instance, located: isLocated(provider, instance.options), capabilities,
     ...(supported && { supported: supported.includes(instance.type) }),
+    overridden: overridden.map(({ source: { layer } }) => layer),
+  };
+}
+
+/** Resolves the evidence port to a source type, or throws a coded error at the binding that names no source. */
+export function resolveEvidence(wiring) {
+  const [{ binding, source }, ...overridden] = candidates(wiring, evidencePort.name);
+  const location = locationOf(source);
+  const provider = wiring.evidence.get(typeof binding === 'string' ? binding : binding.type, location);
+  machineOnly(provider, evidencePort.name, source);
+  if (provider.untested) untested(provider, location);
+  return {
+    port: evidencePort.name, binding, source, type: provider.type, provider,
     overridden: overridden.map(({ source: { layer } }) => layer),
   };
 }
@@ -152,14 +192,22 @@ export const builtinProviders = (registry = runtimeProviders) => providerRecords
 
 /**
  * Resolves every port. `flag > profile > private > shared > global > built-in`.
- * @returns {Promise<{runtime: object, processes: object, wiring: object, open: (port: string) => object | undefined}>}
+ * `plugins` lists the plug-ins that settings bound, by port, so that a grant can pin each one.
+ * @returns {Promise<{runtime: object, processes: object, evidence: object, wiring: object, plugins: object[],
+ *   open: (port: string) => object | undefined}>}
  */
 export async function resolveProviders(options) {
   const wiring = await loadWiring(options);
   const bound = Object.fromEntries(Object.keys(ports).map((port) => [port, resolvePort(wiring, port)]));
+  const evidence = resolveEvidence(wiring);
+  const filled = [
+    ...Object.keys(ports).map((port) => [port, wiring.registry.get(bound[port].instance.type)]), [evidencePort.name, evidence.provider],
+  ];
+  const plugins = filled
+    .filter(([, provider]) => provider.plugin).map(([port, { plugin }]) => ({ port, ...plugin }));
   return {
-    ...bound, wiring, records: providerRecords(bound, wiring.registry),
-    open: (port) => openInstance(wiring, bound[port].instance),
+    ...bound, evidence, wiring, plugins, records: providerRecords(bound, wiring.registry),
+    open: (port) => (port === evidencePort.name ? evidence.provider.open() : openInstance(wiring, bound[port].instance)),
   };
 }
 

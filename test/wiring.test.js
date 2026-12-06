@@ -437,10 +437,12 @@ test('providers ls lists every port, its types, the instances and where each bin
   ]);
   assert.deepEqual(listed.ports.map(({ port, configurable, types }) => [port, configurable, types.join()]), [
     ['runtime', true, 'docker,kubernetes,podman'], ['processes', true, 'native'], ['source reader', false, 'compose,overlay'],
-    ['recipe', false, 'builtin,repo'], ['seeder', false, 'mysql,postgres,sqlite'], ['evidence', false, 'darwin,linux'],
+    ['recipe', false, 'builtin,repo'], ['seeder', false, 'mysql,postgres,sqlite'], ['evidence', true, 'darwin,linux'],
     ['image source', false, 'preloaded'], ['secret source', false, 'generated'], ['check runner', false, 'command,http'],
     ['store', false, 'local-files'],
   ]);
+  // The evidence port is bound by source type. A name that is no source is reported at its binding.
+  assert.deepEqual([listed.ports[5].bound, listed.ports[5].error.code, listed.ports[5].error.location.line], [null, 'PROVIDER_UNKNOWN', 12]);
   assert.deepEqual(listed.ports[0].bound, {
     instance: 'podman-c', type: 'podman', binding: { type: 'podman' }, located: true, supported: false,
     source: { layer: 'shared', file: shared, line: 3, column: 3 }, overridden: ['global', 'builtin'],
@@ -455,7 +457,7 @@ test('providers ls lists every port, its types, the instances and where each bin
   assert.deepEqual(listed.instances[4].capabilities, ['containers', 'networks', 'images']);
   // Bindings for ports this version cannot bind are kept out of the way and named.
   assert.deepEqual(listed.ignored.map(({ port, path, source }) => [port, path, source.layer, source.line]),
-    [['evidence', 'bindings.evidence', 'global', 12], ['seeder', 'bindings.seeder', 'shared', 4]]);
+    [['seeder', 'bindings.seeder', 'shared', 4]]);
 
   // With the real registry `kubernetes` is not a type yet. The port reports the error and the rest still lists.
   await env.repo(shared, 'bindings:\n  runtime: {type: kubernetes}\n');

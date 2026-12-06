@@ -1,5 +1,6 @@
 import { entries, fail, own, projectPath } from './config.js';
 import { checkCycles, runnable } from './graph.js';
+import { hasPlugin, selectPlugin } from '../plugins/provider.js';
 import { seeders } from '../seed/index.js';
 import { isSelected } from './workloads.js';
 
@@ -67,7 +68,7 @@ export function compileOutputs(plans, values) {
   }
 }
 
-export async function compileJobs(config, plans, inputs, tree, profile, sources, recipes) {
+export async function compileJobs(config, plans, inputs, tree, profile, sources, recipes, plugins, use) {
   const results = [];
   for (const [id, spec] of entries(config.data.jobs)) {
     const plan = plans.get(id);
@@ -90,7 +91,11 @@ export async function compileJobs(config, plans, inputs, tree, profile, sources,
       else plan.dependencies.push({ target: target.id, condition: 'started', required: true, restart: false, location });
       // The overlay names the seeder, or the recipe for the database image does. PostgreSQL is the default.
       const type = spec.seed.seeder ?? recipes.match(target.image)?.seeder ?? 'postgres';
-      const seeder = seeders.get(type, spec.seed.seeder === undefined ? location : at('seed', 'seeder'));
+      const named = spec.seed.seeder === undefined ? location : at('seed', 'seeder');
+      // A built-in seeder keeps its name. Any other name is a seeder plug-in installed on this machine.
+      const plugin = !seeders.has(type) && await hasPlugin('seeder', type, plugins);
+      const seeder = plugin ? await selectPlugin('seeder', type, { ...plugins, location: named }) : seeders.get(type, named);
+      if (plugin) use?.(seeder.plugin);
       if (Boolean(seeder.file) !== (spec.seed.file !== undefined)) {
         fail('INVALID_SEED_TARGET', seeder.file ? `The ${type} seeder needs the database \`file\` in place of \`user\` and \`name\`.`
           : `The ${type} seeder needs \`user\` and \`name\`, and takes no \`file\`.`, at('seed'));

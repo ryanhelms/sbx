@@ -2,68 +2,1609 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://sbx.invalid/schema/plugin-protocol-v1.json",
   "title": "sbx plug-in protocol, version 1",
-  "description": "What a plug-in may send to the core. Each message is one line of JSON on stdout. The core checks every line against `response`, then checks `result` against the definition for the method it called. A reply with an unknown field is refused.",
+  "description": "What the core and a plug-in may send each other. Each message is one line of JSON. The core checks every line a plug-in writes against `response`, then checks `result` against the definition named after the method it called. A reply with an unknown field is refused. `<method>Request` is the `params` the core sends for that method.",
   "definitions": {
     "response": {
       "description": "A JSON-RPC 2.0 response. A plug-in never sends a request or a notification.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["jsonrpc", "id"],
+      "required": [
+        "jsonrpc",
+        "id"
+      ],
       "properties": {
-        "jsonrpc": { "const": "2.0" },
-        "id": { "type": "integer", "minimum": 1 },
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
         "result": {},
         "error": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["code", "message"],
-          "properties": { "code": { "type": "integer" }, "message": { "type": "string" }, "data": {} }
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "message": {
+              "type": "string"
+            },
+            "data": {}
+          }
         }
       },
-      "oneOf": [{ "required": ["result"] }, { "required": ["error"] }]
+      "oneOf": [
+        {
+          "required": [
+            "result"
+          ]
+        },
+        {
+          "required": [
+            "error"
+          ]
+        }
+      ]
     },
     "initialize": {
       "description": "The reply to `initialize`. The core sends `{ protocolVersion, kind }`.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["protocolVersion", "name", "methods"],
+      "required": [
+        "protocolVersion",
+        "name",
+        "methods"
+      ],
       "properties": {
-        "protocolVersion": { "type": "integer" },
-        "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
-        "methods": { "type": "array", "maxItems": 32, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][A-Za-z0-9/]{0,63}$" } }
+        "protocolVersion": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
+        "methods": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][A-Za-z0-9/]{0,63}$"
+          }
+        }
       }
     },
     "read": {
       "description": "A reader's reply to `read`. The core sends `{ files }`, a map from each path in the manifest's `reads` that exists to its text. Each row names the file and line it came from.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["workloads"],
+      "required": [
+        "workloads"
+      ],
       "properties": {
         "workloads": {
-          "type": "array", "maxItems": 256,
+          "type": "array",
+          "maxItems": 256,
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "location"],
+            "required": [
+              "id",
+              "location"
+            ],
             "properties": {
-              "id": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
-              "role": { "const": "service" },
-              "argv": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "type": "string", "maxLength": 4096, "pattern": "^[^\\u0000]*$" } },
-              "image": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[^\\u0000]+$" },
+              "id": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+              },
+              "role": {
+                "const": "service"
+              },
+              "argv": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "items": {
+                  "type": "string",
+                  "maxLength": 4096,
+                  "pattern": "^[^\\u0000]*$"
+                }
+              },
+              "image": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^[^\\u0000]+$"
+              },
               "location": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["file", "line"],
+                "required": [
+                  "file",
+                  "line"
+                ],
                 "properties": {
-                  "file": { "type": "string" },
-                  "line": { "type": "integer", "minimum": 1 },
-                  "column": { "type": "integer", "minimum": 1 }
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "column": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
                 }
               }
             }
           }
         }
       }
+    },
+    "readRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "files"
+      ],
+      "properties": {
+        "files": {
+          "type": "object",
+          "maxProperties": 16,
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "What the core sends a reader: each path in the manifest's `reads` that exists, with its text."
+    },
+    "recipesRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {},
+      "description": "A recipe pack is asked for all of its recipes. It is sent nothing."
+    },
+    "recipes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recipes"
+      ],
+      "properties": {
+        "recipes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "description": "A recipe pack's reply to `recipes`. The core checks each item against schema/recipe-v1alpha1.json and the 64 KiB limit of a recipe file."
+    },
+    "identifyRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "description": "Asks which engine this is."
+    },
+    "identify": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "identity"
+      ],
+      "properties": {
+        "identity": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "pattern": "^[a-z][a-z0-9-]{0,31}:[^\\u0000\\s]+$"
+        }
+      },
+      "description": "The engine identity as `<plug-in name>:<engine id>`. The core pins it in the journal."
+    },
+    "imageRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "reference"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "reference": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^[^\\u0000]*$",
+          "minLength": 1
+        }
+      },
+      "description": "Asks for a local image by exact reference."
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "volumes"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "volumes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "^[^\\u0000]*$"
+          }
+        }
+      }
+    },
+    "planRequest": {
+      "description": "Asks what the engine would create for each neutral request, in order. Nothing is created. A request never carries engine options.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "requests"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "requests": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "description": "A network, a volume or a workload. A workload also has `image`, `argv`, `entrypoint`, `env`, `network`, `mounts`, `endpoints` and `health`, as in src/run/providers.js.",
+            "type": "object",
+            "required": [
+              "kind",
+              "name",
+              "marks"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "network",
+                  "volume",
+                  "workload"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000]+$"
+              },
+              "marks": {
+                "type": "object",
+                "maxProperties": 32,
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "pattern": "^[^\\u0000]*$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "plan": {
+      "description": "One intent for each request, in order. `engine`, `kind` and `name` must match the request.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intents"
+      ],
+      "properties": {
+        "intents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "description": "What the engine will create for one request, in the engine's own terms. The core reads `engine`, `kind`, `name` and `sealed`, journals the rest as data and sends it back unchanged in `create`.",
+            "type": "object",
+            "required": [
+              "engine",
+              "kind",
+              "name"
+            ],
+            "properties": {
+              "engine": {
+                "description": "The plug-in's own name.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "kind": {
+                "enum": [
+                  "network",
+                  "volume",
+                  "workload"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000]+$"
+              },
+              "sealed": {
+                "description": "Dotted paths in the intent that hold run values. The journal keeps a digest of each.",
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "createRequest": {
+      "description": "Creates exactly one intent that `plan` returned. The core has journaled it already. The object must carry the marks of its request.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "intent"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "intent": {
+          "description": "What the engine will create for one request, in the engine's own terms. The core reads `engine`, `kind`, `name` and `sealed`, journals the rest as data and sends it back unchanged in `create`.",
+          "type": "object",
+          "required": [
+            "engine",
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "engine": {
+              "description": "The plug-in's own name.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "kind": {
+              "enum": [
+                "network",
+                "volume",
+                "workload"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\\u0000]+$"
+            },
+            "sealed": {
+              "description": "Dotted paths in the intent that hold run values. The journal keeps a digest of each.",
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            }
+          }
+        }
+      }
+    },
+    "create": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "stamp": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\\u0000]*$"
+        }
+      },
+      "description": "The exact ID of the object, and a creation stamp where the engine has one."
+    },
+    "inspectRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "kind": {
+          "enum": [
+            "network",
+            "volume",
+            "container"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "description": "Asks for one object by exact ID."
+    },
+    "inspect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "object"
+      ],
+      "properties": {
+        "object": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "labels"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^[^\\u0000]+$"
+                },
+                "stamp": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "pattern": "^[^\\u0000]*$"
+                },
+                "labels": {
+                  "type": "object",
+                  "maxProperties": 32,
+                  "additionalProperties": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000]*$"
+                  }
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "active": {
+                  "type": "boolean"
+                },
+                "exitCode": {
+                  "type": "integer"
+                },
+                "health": {
+                  "type": "string",
+                  "maxLength": 32,
+                  "pattern": "^[^\\u0000]*$"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "description": "The object with its ownership marks, or null when it is absent. The core compares the ID and every mark itself."
+    },
+    "removeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "kind": {
+          "enum": [
+            "network",
+            "volume",
+            "container"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "description": "Removes one object by exact ID. The core confirmed the marks first."
+    },
+    "remove": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    },
+    "startRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "id"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "description": "Starts one container."
+    },
+    "start": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ports"
+      ],
+      "properties": {
+        "ports": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "target",
+              "protocol",
+              "host",
+              "port"
+            ],
+            "properties": {
+              "target": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "protocol": {
+                "enum": [
+                  "tcp",
+                  "udp"
+                ]
+              },
+              "host": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[^\\u0000]*$",
+                "minLength": 1
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            }
+          }
+        }
+      },
+      "description": "Where each port is published. The core refuses any host that is not a loopback address."
+    },
+    "stateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "id"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "description": "Asks whether one container runs."
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "running",
+        "exitCode"
+      ],
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "exitCode": {
+          "type": "integer"
+        },
+        "health": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[^\\u0000]*$"
+        }
+      }
+    },
+    "execRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "id",
+        "argv",
+        "timeoutMs"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 98304,
+            "pattern": "^[^\\u0000]*$"
+          }
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "description": "Runs one command inside one container."
+    },
+    "exec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stdout",
+        "stderr",
+        "code"
+      ],
+      "properties": {
+        "stdout": {
+          "type": "string"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "code": {
+          "type": "integer"
+        }
+      }
+    },
+    "logsRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "id"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "description": "Asks for the last lines one container wrote."
+    },
+    "logs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "findRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "kind",
+        "marks"
+      ],
+      "properties": {
+        "engine": {
+          "description": "The options of the bound provider instance, from machine settings.",
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "kind": {
+          "enum": [
+            "network",
+            "volume",
+            "container"
+          ]
+        },
+        "marks": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[^\\u0000]*$"
+          }
+        }
+      },
+      "description": "Asks for every object of one kind that carries all of these marks."
+    },
+    "find": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "objects"
+      ],
+      "properties": {
+        "objects": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "labels"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000]+$"
+              },
+              "stamp": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\u0000]*$"
+              },
+              "labels": {
+                "type": "object",
+                "maxProperties": 32,
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "pattern": "^[^\\u0000]*$"
+                }
+              }
+            }
+          }
+        }
+      },
+      "description": "The core checks every mark of every object again and refuses the reply when one is missing."
+    },
+    "seedRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "phase",
+        "settings"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "catalog",
+            "hasRows",
+            "keys",
+            "insert"
+          ]
+        },
+        "phase": {
+          "enum": [
+            "build",
+            "parse"
+          ]
+        },
+        "settings": {
+          "type": "object"
+        },
+        "table": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema",
+            "name",
+            "columns"
+          ],
+          "properties": {
+            "schema": {
+              "type": "string",
+              "maxLength": 255,
+              "pattern": "^[^\\u0000]*$",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 255,
+              "pattern": "^[^\\u0000]*$",
+              "minLength": 1
+            },
+            "columns": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 256,
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "type"
+                ],
+                "maxProperties": 16,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "pattern": "^[^\\u0000]*$",
+                    "minLength": 1
+                  },
+                  "type": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[^\\u0000]*$",
+                    "minLength": 1
+                  },
+                  "notNull": {
+                    "type": "boolean"
+                  },
+                  "labels": {
+                    "type": "array",
+                    "maxItems": 256,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 255,
+                      "pattern": "^[^\\u0000]*$"
+                    }
+                  }
+                },
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "unique": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "columns"
+                ],
+                "properties": {
+                  "columns": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 255,
+                      "pattern": "^[^\\u0000]*$",
+                      "minLength": 1
+                    }
+                  },
+                  "nullsNotDistinct": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "foreignKeys": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "columns",
+                  "schema",
+                  "table",
+                  "references"
+                ],
+                "properties": {
+                  "columns": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 255,
+                      "pattern": "^[^\\u0000]*$",
+                      "minLength": 1
+                    }
+                  },
+                  "schema": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "pattern": "^[^\\u0000]*$",
+                    "minLength": 1
+                  },
+                  "table": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "pattern": "^[^\\u0000]*$",
+                    "minLength": 1
+                  },
+                  "references": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 255,
+                      "pattern": "^[^\\u0000]*$",
+                      "minLength": 1
+                    }
+                  },
+                  "match": {
+                    "enum": [
+                      "simple",
+                      "full"
+                    ]
+                  }
+                }
+              }
+            },
+            "external": {
+              "type": "boolean"
+            },
+            "readable": {
+              "type": "boolean"
+            },
+            "excluded": {
+              "type": "string",
+              "pattern": "^SEED_[A-Z_]{1,48}$"
+            },
+            "ref": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[^\\u0000]*$"
+            }
+          },
+          "description": "One catalog table in the neutral model of src/seed/generate.js. `ref` is the plug-in's own handle for the table and comes back unchanged."
+        },
+        "columns": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 255,
+            "pattern": "^[^\\u0000]*$",
+            "minLength": 1
+          }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object"
+          }
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "stdout",
+            "stderr"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "One step of a seed job. `build` asks for the argv of the step. `parse` hands back what that argv printed inside the database container. The core runs the argv. The plug-in never reaches the database."
+    },
+    "seed": {
+      "description": "The reply to `seed`: an argv for `build`, or the parsed answer of the step for `parse`. Row values appear only under `keys`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "argv"
+          ],
+          "properties": {
+            "argv": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "string",
+                "maxLength": 98304,
+                "pattern": "^[^\\u0000]*$"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tables"
+          ],
+          "properties": {
+            "tables": {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "schema",
+                  "name",
+                  "columns"
+                ],
+                "properties": {
+                  "schema": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "pattern": "^[^\\u0000]*$",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "pattern": "^[^\\u0000]*$",
+                    "minLength": 1
+                  },
+                  "columns": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 256,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "type"
+                      ],
+                      "maxProperties": 16,
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "maxLength": 255,
+                          "pattern": "^[^\\u0000]*$",
+                          "minLength": 1
+                        },
+                        "type": {
+                          "type": "string",
+                          "maxLength": 64,
+                          "pattern": "^[^\\u0000]*$",
+                          "minLength": 1
+                        },
+                        "notNull": {
+                          "type": "boolean"
+                        },
+                        "labels": {
+                          "type": "array",
+                          "maxItems": 256,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 255,
+                            "pattern": "^[^\\u0000]*$"
+                          }
+                        }
+                      },
+                      "additionalProperties": {
+                        "type": [
+                          "string",
+                          "number",
+                          "boolean",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "unique": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "columns"
+                      ],
+                      "properties": {
+                        "columns": {
+                          "type": "array",
+                          "maxItems": 64,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 255,
+                            "pattern": "^[^\\u0000]*$",
+                            "minLength": 1
+                          }
+                        },
+                        "nullsNotDistinct": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "foreignKeys": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "columns",
+                        "schema",
+                        "table",
+                        "references"
+                      ],
+                      "properties": {
+                        "columns": {
+                          "type": "array",
+                          "maxItems": 64,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 255,
+                            "pattern": "^[^\\u0000]*$",
+                            "minLength": 1
+                          }
+                        },
+                        "schema": {
+                          "type": "string",
+                          "maxLength": 255,
+                          "pattern": "^[^\\u0000]*$",
+                          "minLength": 1
+                        },
+                        "table": {
+                          "type": "string",
+                          "maxLength": 255,
+                          "pattern": "^[^\\u0000]*$",
+                          "minLength": 1
+                        },
+                        "references": {
+                          "type": "array",
+                          "maxItems": 64,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 255,
+                            "pattern": "^[^\\u0000]*$",
+                            "minLength": 1
+                          }
+                        },
+                        "match": {
+                          "enum": [
+                            "simple",
+                            "full"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "external": {
+                    "type": "boolean"
+                  },
+                  "readable": {
+                    "type": "boolean"
+                  },
+                  "excluded": {
+                    "type": "string",
+                    "pattern": "^SEED_[A-Z_]{1,48}$"
+                  },
+                  "ref": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000]*$"
+                  }
+                },
+                "description": "One catalog table in the neutral model of src/seed/generate.js. `ref` is the plug-in's own handle for the table and comes back unchanged."
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "hasRows"
+          ],
+          "properties": {
+            "hasRows": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "keys"
+          ],
+          "properties": {
+            "keys": {
+              "type": "array",
+              "maxItems": 1000,
+              "items": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "seeded",
+                "existing",
+                "unsafe",
+                "refused"
+              ]
+            },
+            "rows": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "sqlstate": {
+              "type": "string",
+              "pattern": "^[0-9A-Z]{5}$"
+            },
+            "constraint": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_$]{0,62}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "failed"
+          ],
+          "properties": {
+            "failed": {
+              "type": "string",
+              "pattern": "^[0-9A-Z]{5}$"
+            }
+          }
+        }
+      ]
+    },
+    "listenersRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "port",
+        "handle"
+      ],
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "handle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "guard",
+            "monitor",
+            "pid"
+          ],
+          "properties": {
+            "guard": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "monitor": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "pid": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          }
+        }
+      },
+      "description": "Asks which processes listen on one TCP port. `handle` names the run's guarded process group."
+    },
+    "listeners": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "complete",
+        "listeners"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "listeners": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "pid",
+              "group"
+            ],
+            "properties": {
+              "pid": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "group": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              }
+            }
+          }
+        },
+        "leader": {
+          "description": "What the plug-in saw of the process named by `handle.guard`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pid",
+            "group",
+            "parent"
+          ],
+          "properties": {
+            "pid": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "group": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "parent": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          }
+        }
+      },
+      "description": "Every process that holds a listening socket on the port, with its process group, and the leader of the guarded group as the plug-in saw it. `complete` is true only when the plug-in could see every listener. The core decides ownership from these facts. Anything else counts as unknown."
+    },
+    "checkRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "status",
+        "body"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[^\\u0000]*$"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "body": {
+          "type": "string"
+        }
+      },
+      "description": "The response the core received for one HTTP check: the status and the body, cut to 256 KiB. No header, no URL and no credential is sent."
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "passed"
+      ],
+      "properties": {
+        "passed": {
+          "type": "boolean"
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^CHECK_[A-Z][A-Z0-9_]{0,47}$"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[^\\u0000]*$"
+        }
+      },
+      "description": "Pass or fail, with a code. `reason` is accepted and dropped: it could repeat the response body."
     }
   }
 }
