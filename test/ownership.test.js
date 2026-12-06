@@ -3,7 +3,9 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { endianness, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { darwinListenerPids, linuxListenerInodes, linuxOwnership, listenerVerifier } from '../src/run/ownership.js';
+import {
+  darwinListenerPids, evidenceSource, evidenceSources, linuxListenerInodes, linuxOwnership, listenerVerifier,
+} from '../src/run/ownership.js';
 
 test('Linux listener tables retain all loopback, wildcard and mapped sockets', () => {
   const port = 53147;
@@ -110,4 +112,12 @@ test('a successful observation is reused only within the age the caller allows',
   assert.deepEqual(await observe(6), [true, 7]);
   child.result = { code: 1 };
   assert.deepEqual(await observe(6, 2_000), [false, 7]);
+});
+
+test('ownership evidence comes from a registered source for the platform', () => {
+  assert.deepEqual(evidenceSources.types(), ['darwin', 'linux']);
+  assert.equal(evidenceSource('linux'), linuxOwnership);
+  assert.notEqual(evidenceSource('darwin'), linuxOwnership);
+  assert.equal(evidenceSource('freebsd'), evidenceSource('darwin'));
+  assert.throws(() => evidenceSources.get('windows'), { code: 'PROVIDER_UNKNOWN' });
 });
