@@ -76,8 +76,8 @@ export async function compilePlan({ tree = process.cwd(), compose, config: reque
   const listeners = readListeners(config);
   const identities = Object.keys(config.data.identities ?? {}).sort();
   const values = valueCompiler(plans, inputs, listeners, new Set(identities));
-  classifyEnvironment(inventory, plans, config, makeEnvironmentRules(inventory, config), defaults, issues, values,
-    await loadRecipes(workspace.root));
+  const recipes = await loadRecipes(workspace.root);
+  classifyEnvironment(inventory, plans, config, makeEnvironmentRules(inventory, config), defaults, issues, values, recipes);
   if (issues.length && !draft) {
     const error = new DiscoveryError('UNCOVERED', 'Workload or environment classification is incomplete.', issues[0].location);
     error.issues = issues;
@@ -88,7 +88,7 @@ export async function compilePlan({ tree = process.cwd(), compose, config: reque
   await compileListeners(listeners, config, values, workspace.root);
   compileWorkloadValues(plans, values);
   compileOutputs(plans, values);
-  const jobs = await compileJobs(config, plans, inputs, workspace, selected, sources);
+  const jobs = await compileJobs(config, plans, inputs, workspace, selected, sources, recipes);
   checkGraph(plans, inventory.workloads, profiles, selected, config);
   const routes = compileRoutes(config, plans, sources, listeners, profiles, selected);
   const checks = compileChecks(config, values);

@@ -1,0 +1,6 @@
+{
+  "apiVersion": "recipe/v1alpha1",
+  "image": "mariadb",
+  "generated": [{ "key": "MARIADB_ROOT_PASSWORD", "bytes": 24, "encoding": "hex" }],
+  "seeder": "mysql"
+}

@@ -27,7 +27,7 @@ Publish JSON Schema for `sandbox.yaml`. The root has `apiVersion: sandbox/v1alph
 | `services.<id>` | `run` specifies the disposition. `argv`, `cwd`, `image`, `build`, `endpoint`, `needs`, `replaceNeeds`, `storage`, `probe` and `watch` override or add runtime behavior. `exclude` requires `reason`. For `fake`, set `replacement` to a declared runnable service. Runtime-specific fields are checked for that runner. An `addEnv` map declares sandbox-only bindings and errors if it collides with a source key. `outputs` declares typed values derived from effective env, assigned endpoints or fixture exports. |
 | `environment` | List of rules with a known `services` selector and maps or key lists for `keep`, `bind`, `generate` and `drop`. `keep` optionally permits a restricted literal default form. `generate` names a run-scoped key ID, byte count and encoding. Consumers of the same ID share the value. `bind` may use run endpoint and resource outputs, selected inputs and literal fixtures. |
 | `profiles` | Name, source profile selection, explicit additional/omitted workload IDs and named route targets. Classification covers all, including currently disabled workloads. |
-| `inputs` and `jobs` | Inputs have typed defaults, finite values or confined file paths. Jobs use argv and declared env or a Postgres seed specification, with `build`, `beforeReady` or `afterReady` stage, dependencies, timeout, and fail/warn policy. Build jobs declare input paths, excluded paths, outputs and consumers. A conditional job declares the boolean input that enables it. A skipped conditional job satisfies dependencies and reports the skip. A scheduled job reaches success before its dependency is satisfied. |
+| `inputs` and `jobs` | Inputs have typed defaults, finite values or confined file paths. Jobs use argv and declared env or a seed specification, with `build`, `beforeReady` or `afterReady` stage, dependencies, timeout, and fail/warn policy. Build jobs declare input paths, excluded paths, outputs and consumers. A conditional job declares the boolean input that enables it. A skipped conditional job satisfies dependencies and reports the skip. A scheduled job reaches success before its dependency is satisfied. |
 | `identities` | Test identities by ID. References expose a stable username and an `example.test` email. The password is independently generated for each run and can be bound in workload and check environments. |
 | `instance` and `routes` | TTL, optional expiry when the root vanishes, local listeners and routes. Each listener has loopback bind, assigned port, optional local host label and TLS mode. HTTPS accepts certificate/key files and a CA or an approved certificate-provider argv with a declared output schema. Each route declares listener, match (`exact` or segment `prefix`), target service, optional prefix strip and WebSocket support. Allow a local reject response. Choose exact before prefix and longest prefix first. Equal precedence conflicts fail. |
 | `checks` | Named HTTP assertions or bounded argv checks with approved context. Report assertions and meaningful failures separately from readiness. Declare authenticated or mutating checks explicitly. |
@@ -50,7 +50,7 @@ services:
     image: redis:alpine
 ```
 
-## Seed an empty Postgres database
+## Seed an empty database
 
 A job declares exactly one of `argv` or `seed`. Seed jobs run in `beforeReady`
 or `afterReady`, with job dependencies, `enabledBy`, `timeoutMs`, and
@@ -59,6 +59,9 @@ seed job before or after it as appropriate. A seed job requires its database
 workload to be a long-running container in the selected run. The plan and
 trust review include the seed job's settings. `up --seed <number>` overrides
 the stored seed number for this run without changing the approval.
+
+The following describes the default `postgres` seeder. The other seeders
+follow the same contract and are described under Seeders below.
 
 The runner uses the owned container's `psql` through the local engine. It
 verifies the container's exact journaled ID and ownership marks. The client
@@ -104,6 +107,45 @@ outcome. The report includes an inserted count or a stable reason and,
 when returned by Postgres, the SQLSTATE and constraint name. It never
 contains row values. The job bounds row counts, catalog and statement size,
 and execution time.
+
+### Seeders
+
+A seeder is the dialect for one kind of database. The plan chooses it for each
+seed job and stores it as `seeder` in the job: `seed.seeder` from the overlay,
+else the `seeder` of the recipe that matches the database workload's image,
+with repo recipes before built-in ones, else `postgres`. An unknown seeder
+fails planning with `PROVIDER_UNKNOWN`. The run uses the stored seeder and
+looks nothing up. The seeder is part of the seed capability, so a different
+seeder needs a new grant.
+
+Every seeder keeps the rules above. It reaches the database only through a
+command in the owned container, with a cleaned environment and no network
+address. It writes one table in one transaction that checks again that the
+table is empty. It shares the row, catalog, statement and time limits and
+the report format. Seeders are `postgres`, `mysql` and `sqlite`.
+
+`mysql` serves MySQL and MariaDB. It runs the image's `mysql` or `mariadb`
+client over `/var/run/mysqld/mysqld.sock` with `--no-defaults`. A schema is a
+database, and `schemas` defaults to the `name` database. The official images
+require a password over the socket. A fixed shell script reads it inside the
+container from `MYSQL_ROOT_PASSWORD` or `MARIADB_ROOT_PASSWORD` for `root`,
+or from `MYSQL_PASSWORD` or `MARIADB_PASSWORD` for another user, drops every
+other variable and passes it to the client as `MYSQL_PWD`. The password is
+never part of the plan, the run record or an argv. The catalog comes from
+`information_schema`. A table is written under a write lock after a check
+of its creation time and its emptiness. Statements never hold a backslash,
+because the client and the server read it differently: such a value is
+written in hex and such a name is refused.
+
+`sqlite` fills a database file inside a container workload. The seed block
+gives `file`, an absolute path in the container, in place of `user`, `name`
+and `schemas`. A seed block with `file` needs a seeder that fills a file, and
+such a seeder needs `file`. The seeder runs the image's `sqlite3`, version
+3.37 or newer, without an init file, and opens the file read-write without
+creating it. The only schema is `main`. The catalog comes from the pragma
+table functions. Declared types map to generator types by SQLite's affinity
+rules. A table is written in a `BEGIN IMMEDIATE` transaction with a 5-second
+busy timeout and foreign keys enforced.
 
 An `identities` entry has the shape `<id>: {}`. Identity references are
 typed strings. Usernames equal their IDs and email addresses use

@@ -6,6 +6,8 @@ import { decodeYaml, toData } from '../compose/yaml.js';
 import { DiscoveryError } from '../errors.js';
 import { confinedPath, readText } from '../files.js';
 import { createRegistry } from '../providers/registry.js';
+import mariadb from './builtin/mariadb.json' with { type: 'json' };
+import mysql from './builtin/mysql.json' with { type: 'json' };
 import postgres from './builtin/postgres.json' with { type: 'json' };
 import redis from './builtin/redis.json' with { type: 'json' };
 
@@ -25,7 +27,7 @@ export function checkRecipe(recipe, origin, location) {
   return recipe;
 }
 
-recipeProviders.register({ type: 'builtin', recipes: () => [redis, postgres] });
+recipeProviders.register({ type: 'builtin', recipes: () => [redis, postgres, mysql, mariadb] });
 
 // A repo can only propose recipes. They are read as static data, and every value a recipe adds
 // appears in the plan, so a changed recipe needs the same review as a changed overlay.

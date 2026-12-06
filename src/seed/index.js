@@ -1,5 +1,7 @@
 import { createRegistry } from '../providers/registry.js';
+import { mysqlSeeder } from './mysql.js';
 import { postgresSeeder } from './postgres.js';
+import { sqliteSeeder } from './sqlite.js';
 import { seedWith } from './steps.js';
 
 /**
@@ -26,10 +28,16 @@ import { seedWith } from './steps.js';
  *   Status is 'seeded', 'existing', 'unsafe' or 'refused'.
  * @property {(table: object) => boolean} readable Whether keys can be read from the table.
  * @property {(table: object) => string | undefined} excluded A skip reason for a table the dialect never fills.
+ * @property {(settings: object) => string[]} [schemas] The schemas a seed job fills when the overlay names none.
+ *   Without it the default is `public`.
+ * @property {boolean} [file] True when the database is a file in the container. The seed job then gives `file`
+ *   in place of `user` and `name`.
  */
 export const seeders = createRegistry('seeder', ['connect', 'catalog', 'hasRows', 'keys', 'insert', 'readable', 'excluded']);
 
 seeders.register(postgresSeeder);
+seeders.register(mysqlSeeder);
+seeders.register(sqliteSeeder);
 
 export function seedDatabase(type, settings, report, execute, signal, timeoutMs) {
   return seedWith(seeders.get(type), settings, report, execute, signal, timeoutMs);

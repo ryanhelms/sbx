@@ -25,7 +25,7 @@ test('built-in recipes load from schema-checked data and keep their earlier beha
   assert.deepEqual(recipeProviders.types(), ['builtin', 'repo']);
   const { recipes, sources } = await listRecipes();
   assert.deepEqual(sources, ['builtin']);
-  assert.deepEqual(recipes.map(({ image }) => image).sort(), ['postgres', 'redis']);
+  assert.deepEqual(recipes.map(({ image }) => image).sort(), ['mariadb', 'mysql', 'postgres', 'redis']);
   const postgres = matchRecipe('docker.io/library/postgres:16@sha256:' + 'a'.repeat(64));
   assert.equal(postgres.seeder, 'postgres');
   assert.deepEqual(postgres.generated, [{ key: 'POSTGRES_PASSWORD', bytes: 24, encoding: 'hex' }]);
@@ -100,7 +100,7 @@ test('repo recipes are refused when they conflict, break the schema or leave the
 
   const none = await realpath(await mkdtemp(join(tmpdir(), 'sbx-recipes-')));
   t.after(() => rm(none, { recursive: true, force: true }));
-  assert.deepEqual((await loadRecipes(none)).recipes.map(({ source }) => source), ['builtin', 'builtin']);
+  assert.deepEqual((await loadRecipes(none)).recipes.map(({ source }) => source), ['builtin', 'builtin', 'builtin', 'builtin']);
 });
 
 test('sbx recipes lists built-in recipes and accepts only a tree', async () => {
