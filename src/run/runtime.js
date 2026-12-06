@@ -234,12 +234,14 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
         const target = plan.workloads.find(({ id }) => id === job.seed.database);
         const seeder = matchRecipe(target?.image)?.seeder ?? 'postgres';
         await seedDatabase(seeder, job.seed, report, async (argv, command) => {
-          const result = await run.inspectResource('container', database.id, (expected, observed) => {
+          // Only the ownership check takes a turn in the journal's queue. The command runs outside it,
+          // so a long statement does not hold up requests that also need the queue.
+          const owned = await run.inspectResource('container', database.id, (expected, observed) => {
             if (!observed.running) throw problem('WORKLOAD_EXITED', job.seed.database);
-            return engine.exec(database.id, expected, argv, command);
+            return expected;
           });
-          if (!result) throw problem('RESOURCE_MISSING', job.seed.database);
-          return result;
+          if (!owned) throw problem('RESOURCE_MISSING', job.seed.database);
+          return engine.exec(database.id, owned, argv, command);
         }, signal, job.timeoutMs);
         result = { code: 0 };
       } catch (error) {
