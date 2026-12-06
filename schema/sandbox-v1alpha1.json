@@ -393,10 +393,11 @@
         "environment": { "$ref": "#/definitions/env" },
         "timeoutMs": { "type": "integer", "minimum": 1 },
         "authenticated": { "type": "boolean" },
-        "mutating": { "type": "boolean" }
+        "mutating": { "type": "boolean" },
+        "runner": { "description": "An installed check plug-in that judges the response of an HTTP check.", "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" }
       },
       "oneOf": [
-        { "required": ["argv"], "not": { "anyOf": [{ "required": ["url"] }, { "required": ["method"] }, { "required": ["status"] }, { "required": ["bodyIncludes"] }] } },
+        { "required": ["argv"], "not": { "anyOf": [{ "required": ["url"] }, { "required": ["method"] }, { "required": ["status"] }, { "required": ["bodyIncludes"] }, { "required": ["runner"] }] } },
         { "required": ["url"], "not": { "anyOf": [{ "required": ["argv"] }, { "required": ["environment"] }] } }
       ]
     }

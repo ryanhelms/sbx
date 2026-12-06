@@ -27,6 +27,13 @@ function usedProviders(plan, authority) {
   return Object.fromEntries(Object.entries(bound).filter(([port]) => used[port]));
 }
 
+// A plug-in that settings bound to a port the plan uses. It is pinned like a plug-in the plan names.
+function boundPlugins(plan, authority) {
+  const used = { runtime: plan.capabilities.containers.length > 0, evidence: plan.capabilities.native.length > 0 };
+  return (authority.plugins ?? []).filter(({ port }) => used[port])
+    .map(({ port, name, version, sha256 }) => ({ capability: { kind: 'plugin', id: name, scope: { kind: port, version, sha256 } } }));
+}
+
 const pinned = (providers) => Object.fromEntries(Object.entries(providers)
   .map(([port, { type, version }]) => [port, { type, version }]));
 
@@ -99,7 +106,7 @@ async function prepareReview(options, authority) {
   if (plan.inventory.tree.root !== tree.root || plan.inventory.tree.git?.gitDir !== tree.git?.gitDir) {
     deny('TRUST_CHECKOUT', 'The checkout changed during compilation.');
   }
-  const rows = await resolveCapabilities(plan, executableDirs, roots);
+  const rows = [...await resolveCapabilities(plan, executableDirs, roots), ...boundPlugins(plan, authority)];
   const launcher = await getLauncher(authority, roots);
   await verifyCheckout(options.tree, initial, linkedRoots);
   await verifyStore(authority, roots, store);
@@ -150,13 +157,13 @@ async function preflight(options, authority) {
 
   const launcher = await getLauncher(authority, roots);
   if (!sameIdentity(launcher, policy.launcher)) deny('TRUST_LAUNCHER', 'The launcher differs from the approved launcher.');
-  // Compiling may start a reader plug-in. Only a version this grant approved is started.
+  // Compiling may start a plug-in. Only a version this grant approved is started.
   const plugins = { store: authority.pluginStore, roots, pins: approvedPlugins(policy.capabilities) };
   const plan = await compilePlan({ ...options, plugins });
   if (plan.inventory.tree.root !== tree.root || plan.inventory.tree.git?.gitDir !== tree.git?.gitDir) {
     deny('TRUST_CHECKOUT', 'The checkout changed during compilation.');
   }
-  const rows = await resolveCapabilities(plan, policy.executableDirs, roots);
+  const rows = [...await resolveCapabilities(plan, policy.executableDirs, roots), ...boundPlugins(plan, authority)];
   requireCapabilities(rows, policy.capabilities);
   requireProviders(usedProviders(plan, authority), policy.providers);
   await verifyCheckout(options.tree, initial, policy.linkedRoots);
@@ -166,7 +173,7 @@ async function preflight(options, authority) {
   const capabilities = rows.map(({ capability }) => capability);
   const report = { version, tree: tree.root, grantId, approved: true, capabilities: summarizeCapabilities(capabilities) };
   const executables = capabilities.filter(({ kind }) => kind === 'executable').map(({ id, scope }) => ({ id, ...scope }));
-  return { plan, executables, report };
+  return { plan, executables, report, plugins };
 }
 
 export async function checkTrust(options, authority) {

@@ -40,8 +40,11 @@ import { references } from '../run/values.js';
  */
 export const checkRunners = createRegistry('check runner', ['run']);
 
-/** The runner type of a compiled check. */
+/** The kind of a compiled check: 'command' or 'http'. */
 export const checkType = (check) => (check.argv ? 'command' : 'http');
+
+/** The runner type of a compiled check. An HTTP check may name an installed check plug-in. */
+export const runnerType = (check) => check.runner ?? checkType(check);
 
 checkRunners.register({
   type: 'http',
@@ -66,4 +69,5 @@ checkRunners.register({
   },
 });
 
-export const runCheck = (check, host) => checkRunners.get(checkType(check)).run(check, host);
+/** Runs one check with its runner. `registry` holds the built-in runners and the installed check plug-ins. */
+export const runCheck = (check, host, registry = checkRunners) => registry.get(runnerType(check)).run(check, host);

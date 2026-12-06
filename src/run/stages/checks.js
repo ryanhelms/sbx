@@ -1,4 +1,5 @@
 import { checkType, runCheck } from '../../checks/index.js';
+import { checkRegistry } from '../../plugins/runtime.js';
 import { RunError } from '../errors.js';
 import { ownershipCode } from '../ownership.js';
 import { startProcess, waitCommand } from './commands.js';
@@ -9,7 +10,7 @@ import { nativeOwnershipFailure } from './readiness.js';
 const checkTimeout = (value) => Math.min(value ?? 5_000, 30_000);
 
 export async function executeChecks(ctx, batchSignal) {
-  const { live, plan, workloads, values, listeners, run } = ctx;
+  const { live, plan, plugins, workloads, values, listeners, run } = ctx;
   try {
     await configurationStillApproved(ctx);
   } catch {
@@ -20,6 +21,7 @@ export async function executeChecks(ctx, batchSignal) {
     if (current.readyAt !== undefined && !current.child?.result) await nativeOwnershipFailure(ctx, id, current);
   }
   const checks = [];
+  let runners;
   for (const check of plan.checks) {
     batchSignal.throwIfAborted();
     const timeoutMs = checkTimeout(check.timeoutMs);
@@ -27,13 +29,15 @@ export async function executeChecks(ctx, batchSignal) {
     const attempt = AbortSignal.any([batchSignal, deadline]);
     let result;
     try {
+      // A check that names a runner goes to that plug-in. The grant pinned it.
+      runners ??= check.runner ? await checkRegistry(plugins) : undefined;
       result = await runCheck(check, {
         values, workloads, run, signal: attempt, timeoutMs,
         target: ({ phase, target }) => (phase === 'listener' ? listeners.get(target) : endpointFor(ctx, target, 0)),
         endpoint: (id) => endpointFor(ctx, id, 0),
         start: (workload, argv) => startProcess(ctx, workload, 'check', argv, {}, attempt),
         wait: (child) => waitCommand(ctx, child, timeoutMs, attempt),
-      });
+      }, check.runner ? runners : undefined);
     } catch (error) {
       batchSignal.throwIfAborted();
       result = { code: [ownershipCode, 'CHECK_BODY_LIMIT'].includes(error.code) ? error.code :

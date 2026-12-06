@@ -8,11 +8,11 @@ import { secretSources } from '../secrets/index.js';
 import { seeders } from '../seed/index.js';
 import { sourceReaders } from '../sources/index.js';
 import { stores } from '../store/index.js';
-import { isLocated, layerOrder, loadWiring, openInstance, ports, resolvePort } from './index.js';
+import { evidencePort, isLocated, layerOrder, loadWiring, openInstance, ports, resolveEvidence, resolvePort } from './index.js';
 
 export const wiringVersion = 1;
 
-// Ports that settings cannot bind yet. They are listed so the result names every extension point.
+// Every other port, in report order. Settings bind the evidence port. They cannot bind the rest yet.
 const fixedPorts = [sourceReaders, recipeProviders, seeders, evidenceSources, imageSources, secretSources, checkRunners, stores];
 const fileLayers = ['global', 'shared', 'private'];
 
@@ -21,6 +21,10 @@ const files = ({ settings }) => fileLayers.filter((layer) => settings.paths[laye
 
 function attempt(wiring, port) {
   try {
+    if (port === evidencePort.name) {
+      const { type, binding, source, overridden } = resolveEvidence(wiring);
+      return { bound: { type, binding, source, overridden } };
+    }
     const { instance, source, binding, located, supported, overridden } = resolvePort(wiring, port);
     return { bound: { instance: instance.name, type: instance.type, binding, source, located, supported, overridden } };
   } catch (error) {
@@ -35,7 +39,7 @@ function ignoredBindings({ settings }) {
     const sets = [[layer.data.bindings, ['bindings']], ...Object.entries(layer.data.profiles ?? {})
       .map(([name, profile]) => [profile.bindings, ['profiles', name, 'bindings']])];
     for (const [bindings, path] of sets) {
-      for (const port of Object.keys(bindings ?? {}).filter((name) => !Object.hasOwn(ports, name))) {
+      for (const port of Object.keys(bindings ?? {}).filter((name) => !Object.hasOwn(ports, name) && name !== evidencePort.name)) {
         ignored.push({ port, path: [...path, port].join('.'), source: { layer: layer.layer, ...layer.at(...path, port) } });
       }
     }
@@ -52,7 +56,11 @@ export async function listProviders(options) {
     .map((port) => ({ port, configurable: true, types: typesFor(ports[port].needs), ...attempt(wiring, port) }));
   return {
     version: wiringVersion, tree: wiring.root, profile: wiring.profile, files: files(wiring),
-    ports: [...bound, ...fixedPorts.map((fixed) => ({ port: fixed.port, configurable: false, types: fixed.types() }))],
+    ports: [
+      ...bound, ...fixedPorts.map((fixed) => (fixed.port === evidencePort.name
+        ? { port: fixed.port, configurable: true, types: wiring.evidence.types(), ...attempt(wiring, fixed.port) }
+        : { port: fixed.port, configurable: false, types: fixed.types() })),
+    ],
     instances: [...instances.values()].map(({ name, type, options, source }) => {
       const provider = registry.has(type) ? registry.get(type) : undefined;
       return {

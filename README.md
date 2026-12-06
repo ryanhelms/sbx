@@ -532,9 +532,11 @@ supports:
 - A **binding** says which instance fills a port. It is an instance name or
   `{type: <type>}`. A type becomes `defaults.<type>` from the machine file. If
   there is none, it becomes the built-in instance of that type.
-- The ports are `runtime` (the one container engine of a run) and `processes`
-  (native programs). Bindings for other ports are kept but not used yet.
-  `providers ls` lists them under `ignored`.
+- The ports are `runtime` (the one container engine of a run), `processes`
+  (native programs) and `evidence` (who owns a listening port). `evidence` is
+  bound by type name: `darwin`, `linux` or an installed evidence plug-in. The
+  default is the source for your platform. Bindings for other ports are kept
+  but not used yet. `providers ls` lists them under `ignored`.
 - `--profile <name>` also selects `profiles.<name>.bindings` from the settings files.
   Commands that compile a plan still need the overlay or the source to know that profile.
 
@@ -753,8 +755,66 @@ launcher, policy, and engine.
 A plug-in is a separate program that fills one port. sbx starts it, sends it
 JSON-RPC 2.0 requests on stdin and reads its answers on stdout. The core asks
 and the plug-in answers. Only the core reads the repo, writes the journal,
-talks to Docker and decides what is trusted. One port is open to plug-ins
-today: the source reader, which turns repo files into inventory rows.
+talks to Docker and decides what is trusted.
+
+### Plug-in kinds
+
+Every port is open to plug-ins. The manifest's `kind` names the port.
+
+| Kind | Port | Calls | How it is selected |
+| --- | --- | --- | --- |
+| `reader` | Source reader | `read` | `source: {kind: plugin, reader: <name>}` in the overlay |
+| `recipe-pack` | Recipes | `recipes` | Every installed pack that passed its test is asked. Repo recipes beat pack recipes, and pack recipes beat built-in ones. |
+| `runtime` | Runtime | `identify`, `plan`, `create`, `inspect`, `remove`, and optionally `image`, `start`, `state`, `exec`, `logs`, `find` | `bindings.runtime: <name>` in settings |
+| `seeder` | Seeder | `seed` | `seed.seeder: <name>` on a job, or `seeder` in a recipe |
+| `evidence` | Ownership evidence | `listeners` | `bindings.evidence: <name>` in settings |
+| `check` | Check runner | `check` | `runner: <name>` on an HTTP check |
+
+A plug-in receives data and returns data. The core checks every reply against
+[the protocol schema](schema/plugin-protocol-v1.json) and keeps each safety
+decision itself.
+
+| Kind | A plug-in may | A plug-in may not |
+| --- | --- | --- |
+| `reader` | Turn the text of the files its manifest lists into workload rows. | Open a file or see a path. The core reads the files inside the tree, with a size limit. |
+| `recipe-pack` | Return up to 64 recipes of 64 KiB each. | Return anything but recipe data. Each recipe must match the recipe schema, so it holds no command and no file path. A pack cannot override a repo recipe. |
+| `runtime` | Create, inspect and remove objects on its engine when the core asks. | Choose names or marks, or decide what a run owns. See the runtime rules below. |
+| `seeder` | Build the argv for a database client and read that client's output. | Run anything or reach the database. The core runs each argv through its own `execute` and keeps table order, row limits, deadlines, cancellation and the report. A reply may hold counts and error codes but no row values. |
+| `evidence` | Report which processes listen on a port, and the guard's parent and group. | Say that a listener is owned. The core decides from the reply. A timeout, an error, an incomplete reply or an extra field leaves the answer unknown, and unknown is not owned. |
+| `check` | Judge a response: `passed`, and a `CHECK_` code when it failed. | Make a request or see a URL, a header, a cookie or the environment. The core makes the request and sends the check ID, the status and at most 256 KiB of body. Any other reply fails the check with `CHECK_RUNNER`. |
+
+The runtime rules:
+
+- The core sends `plan` with neutral requests: a network, a volume or a
+  workload, each with its name and ownership marks. The plug-in answers one
+  intent for each, in its engine's own terms. An intent is data. The core
+  refuses one for another engine, kind or name.
+- A request with `engineOptions` or with an endpoint off `127.0.0.1` is
+  refused before the plug-in sees it. A runtime plug-in takes no engine options.
+- The core writes the intent to the journal before it sends `create`. It sends
+  only an intent the plug-in planned, unchanged.
+- After `create` the core inspects the object. The object must carry the run's
+  exact marks, or the run stops with `OWNERSHIP_MISMATCH`.
+- The core inspects again before `start`, `state`, `exec`, `logs` and
+  `remove`. It acts only on the exact ID with the exact marks.
+- Each object `find` returns must carry every mark the core asked for.
+- A port published on any address but `127.0.0.1` fails with
+  `ENGINE_PUBLICATION`.
+- `identify` must answer `<plug-in name>:<engine id>`. The journal records it,
+  and cleanup refuses another engine.
+- A plug-in that hangs or exits reads as an engine that cannot be reached
+  (`ENGINE_UNAVAILABLE`). The next call starts the plug-in again, so cleanup is
+  still attempted.
+- A runtime manifest lists its `capabilities`, as a built-in runtime does.
+
+Only machine or private settings can bind `runtime` or `evidence` to a
+plug-in. A checkout can ask but cannot grant: a binding in the repo's
+`.sbx/config.yaml` that names a plug-in fails with `PLUGIN_BINDING`.
+`sbx providers ls` lists installed plug-ins among each port's types, and
+`trust review` shows the bound one.
+
+A check plug-in joins the check runner registry beside `http` and `command`.
+The checks stage picks it by the check's `runner`.
 
 ### Writing a reader
 
@@ -870,6 +930,9 @@ limit fails its step with one of these codes, and cleanup still runs.
 | `PLUGIN_ABORTED` | The command was cancelled. |
 | `PLUGIN_CHANGED` | The installed files differ from the install record. |
 | `PLUGIN_INVALID` | The directory or manifest breaks a rule above. |
+| `PLUGIN_UNTESTED` | `plugin test` has not passed for the installed files. |
+| `PLUGIN_BINDING` | Shared repo settings tried to bind a port to a plug-in. |
+| `CHECK_RUNNER` | A check runner failed or gave an answer that is not pass or fail with a code. |
 | `PLUGIN_UNSUPPORTED` | The kind has no port open to plug-ins yet. |
 | `PLUGIN_NOT_INSTALLED`, `PLUGIN_EXISTS`, `PLUGIN_STORE` | The store has no such plug-in, already has one by that name, or is not a safe directory. |
 | `TRUST_PLUGIN` | The installed version is not the one the grant approved. |
@@ -882,7 +945,7 @@ a native workload. Read a plug-in before you add it.
 ```sh
 sbx plugin add ./procfile-reader     # copies it and records its version and SHA-256
 sbx plugin ls
-sbx plugin test procfile-reader      # starts it and runs the generic checks
+sbx plugin test procfile-reader      # runs the conformance checks and records a pass
 sbx plugin remove procfile-reader
 ```
 
@@ -899,11 +962,50 @@ name and every file's path, mode and bytes. sbx hashes the installed copy
 again before every start. If any file differs, the plug-in does not start and
 the command fails with `PLUGIN_CHANGED`.
 
+### The conformance gate
+
+A plug-in cannot be used until `sbx plugin test <name>` has passed.
+
 `plugin test` checks the hash, starts the plug-in, completes `initialize`,
-sends an unknown method and expects an error, reads the same empty files twice
-and expects the same answer, and expects a clean exit after `shutdown`. It
-exits 1 when a check fails. Port conformance suites will run here too. Until
-then the result says `"conformance": "unavailable"`.
+sends an unknown method and expects an error, and expects a clean exit after
+`shutdown`. Then it runs the port's conformance checks. These are the checks
+the built-in providers pass, from `src/conformance/`. Each result has an ID
+that starts with `conformance/`. It exits 1 when a check fails.
+
+When every check passes, sbx writes `<name>.tested.json` in the plug-in store.
+The record holds the plug-in's version, its directory SHA-256 and the suite
+version. The result then says `"selectable": true`.
+
+A plug-in with no record for its current hash and the current suite version is
+refused with `PLUGIN_UNTESTED`. An untested recipe pack is not asked at all.
+`plugin ls` shows `"tested": true` for a plug-in with a current record.
+`plugin remove` deletes the record, and `plugin add` starts without one. So
+a changed plug-in must be added again, tested again and reviewed again.
+
+Some checks need things `plugin test` does not have. The result lists them
+under `skipped`, in plain words:
+
+- `reader`: sample trees and malformed files. The core opens the files, so a
+  reader never sees them.
+- `runtime`: the workload lifecycle, crash recovery and loopback connections.
+  They need an image on a real engine. `plugin test` plans, creates, finds and
+  removes a network, and checks that unsafe workload requests are refused. Run the full suite from `test/conformance/runtime.js` against your
+  engine before you rely on it.
+- `seeder`: table order, limits, the report and cancellation. The core runs
+  those steps for every seeder.
+- `check`: the request and its timeout. The core makes every request.
+
+### The reference plug-in
+
+[`plugins/procfile-reader`](plugins/procfile-reader) is the reader shown
+above, with its own README. It is in the repo and not in the npm package. Copy
+it to start your own.
+
+```sh
+sbx plugin add ./plugins/procfile-reader
+sbx plugin test procfile-reader
+sbx plan --tree test/fixtures/procfile-app
+```
 
 A repo asks for a reader by name in its overlay. It cannot install one.
 
@@ -915,7 +1017,8 @@ services:
 ```
 
 If the machine has no reader by that name, planning stops with
-`PLUGIN_NOT_INSTALLED`. The rows a reader returns are inventory, like Compose
+`PLUGIN_NOT_INSTALLED`. If it has not passed `plugin test`, planning stops
+with `PLUGIN_UNTESTED`. The rows a reader returns are inventory, like Compose
 rows. They go through the same planner, approval and cleanup. The overlay
 still decides how each workload runs, and a native workload still takes its
 `argv` from the overlay.
@@ -923,7 +1026,9 @@ still decides how each workload runs, and a native workload still takes its
 ### Plug-ins and trust
 
 `trust review` lists each plug-in the plan uses as a `plugin` capability with
-its kind, version, directory SHA-256 and the files it reads. Enrollment pins
+its kind, version and directory SHA-256, and for a reader the files it reads.
+That covers the reader, each recipe pack, each seeder and check runner a plan
+names, and a runtime or evidence plug-in bound in settings. Enrollment pins
 those values in the grant. Under `trust check` and `up`, sbx starts a plug-in
 only when its installed version and hash match the grant. A different version
 fails with `TRUST_PLUGIN` before the plug-in runs, and you review again.

@@ -14,6 +14,9 @@ sbx has nine ports. Each port has one suite here. A provider is ready when its s
 | Checks | `checks.js` | `checkRunners` in `src/checks/index.js` |
 | Store | `store.js` | `stores` in `src/store/index.js` |
 
+The checks of the first five ports live in `src/conformance/`, which ships in the package and does not import
+`node:test`. `sbx plugin test` runs them from there. The files here wrap them for `node:test`.
+
 A suite is a function. It takes a name and a factory for your provider, and it registers
 `node:test` tests. `test/conformance.test.js` calls every suite for the built-in providers. Add
 your provider there, or call the suite from your own test file.

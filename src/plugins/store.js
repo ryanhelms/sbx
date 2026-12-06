@@ -11,6 +11,10 @@ import { copyTree, hashTree } from './tree.js';
 export const storeVersion = 1;
 const namePattern = /^[a-z][a-z0-9-]{0,31}$/;
 const recordPath = (store, name) => join(store, `${name}.json`);
+// The dot keeps this file out of the listing: a plug-in name has none.
+const passPath = (store, name) => join(store, `${name}.tested.json`);
+/** Raised when a port's conformance checks change, so that every plug-in is tested again. */
+export const suiteVersion = 1;
 const absent = (error) => ['ENOENT', 'ENOTDIR'].includes(error.code);
 const exists = (path) => lstat(path).then(() => true, (error) => {
   if (absent(error)) return false;
@@ -117,12 +121,42 @@ export async function addPlugin(storePath, directory) {
       await file.close();
     }
     // The record lands last, so a plug-in is installed only when its files are in place.
+    await rm(passPath(store, name), { force: true });
     await rename(join(pending, name), target);
     await rename(join(pending, 'record.json'), recordPath(store, name));
     return describe(store, record);
   } finally {
     await rm(pending, { recursive: true, force: true });
   }
+}
+
+/**
+ * Records that a plug-in passed the conformance checks of its port. The record names the directory
+ * hash and the suite version, so a changed plug-in or a newer suite needs a new test.
+ */
+export async function recordConformance(storePath, { name, version, sha256 }) {
+  const store = await openPluginStore(storePath);
+  const pending = join(store, `.pending-${randomUUID()}`);
+  const file = await open(pending, 'wx', 0o600);
+  try {
+    const record = { version: storeVersion, name, pluginVersion: version, sha256, suite: suiteVersion };
+    await file.writeFile(JSON.stringify(record, null, 2) + '\n');
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  await rename(pending, passPath(store, name));
+}
+
+export async function conformancePassed(storePath, { name, version, sha256 }) {
+  let record;
+  try {
+    record = JSON.parse(await readText(passPath(await openPluginStore(storePath), name), 64 * 1024));
+  } catch {
+    return false; // An absent or unreadable record is a plug-in that has not passed.
+  }
+  return record?.version === storeVersion && record.name === name && record.pluginVersion === version &&
+    record.sha256 === sha256 && record.suite === suiteVersion;
 }
 
 export async function removePlugin(storePath, name) {
@@ -133,6 +167,7 @@ export async function removePlugin(storePath, name) {
   }
   // Removal goes by name inside the store only. The record goes first, so a half-removed plug-in is not listed.
   await rm(recordPath(store, name), { force: true });
+  await rm(passPath(store, name), { force: true });
   await rm(join(store, name), { recursive: true, force: true });
   return { name };
 }

@@ -1,4 +1,5 @@
 import { createRegistry } from '../providers/registry.js';
+import { RunError } from '../run/errors.js';
 import { mysqlSeeder } from './mysql.js';
 import { postgresSeeder } from './postgres.js';
 import { sqliteSeeder } from './sqlite.js';
@@ -39,6 +40,17 @@ seeders.register(postgresSeeder);
 seeders.register(mysqlSeeder);
 seeders.register(sqliteSeeder);
 
-export function seedDatabase(type, settings, report, execute, signal, timeoutMs) {
-  return seedWith(seeders.get(type), settings, report, execute, signal, timeoutMs);
+// A built-in dialect, or a seeder plug-in installed on this machine. Either way the shared steps run.
+// `plugins` is `{ store, roots, pins }`, as the trust preflight approved it.
+export async function seedDatabase(type, settings, report, execute, signal, timeoutMs, plugins) {
+  if (seeders.has(type) || !plugins) return seedWith(seeders.get(type), settings, report, execute, signal, timeoutMs);
+  const { selectPlugin } = await import('../plugins/provider.js');
+  const { pluginSeeder } = await import('../plugins/seeder.js');
+  let provider;
+  try {
+    provider = await selectPlugin('seeder', type, plugins);
+  } catch (error) {
+    throw new RunError(error.code, error.message, { plugin: type });
+  }
+  return pluginSeeder(provider).seed(settings, report, execute, signal, timeoutMs);
 }

@@ -48,8 +48,12 @@ export async function runCommand(command, values, id, launcher, onReady, write) 
   const flags = engineFlags(values);
   if (command !== 'up') return cleanUp(command, options, values, flags);
   // Only `up` reads the checkout's settings.
-  const providers = await resolveProviders({ tree: values.tree, profile: values.profile, flags });
+  const providers = await resolveProviders({
+    tree: values.tree, profile: values.profile, flags, pluginStore: values['plugin-store'],
+  });
   const engine = providers.open('runtime');
+  // The platform's own evidence source is the default. Another one is used only when settings bind it.
+  const evidence = providers.evidence.source.layer === 'builtin' ? undefined : providers.open('evidence');
   const stop = new AbortController();
   const cancel = () => stop.abort();
   process.on('SIGINT', cancel);
@@ -58,10 +62,11 @@ export async function runCommand(command, values, id, launcher, onReady, write) 
     let reported = false;
     const authority = {
       launcher, grantStore: values['grant-store'] ?? defaultGrantStore(), providers: providers.records,
-      pluginStore: values['plugin-store'],
+      plugins: providers.plugins, pluginStore: values['plugin-store'],
     };
     const { record, issues } = await runWorkloads(values, authority, {
       ...options, engine, processes: providers.open('processes'), createStore: values['run-store'] === undefined,
+      ...(evidence && { verifyListener: evidence.listenerOwned }),
       signal: stop.signal, onReady: (result) => { reported = true; onReady(result); },
     });
     if (issues.length) throw new RunError('RUN_CLEANUP_PENDING', 'The run stopped with cleanup pending.',
@@ -73,6 +78,7 @@ export async function runCommand(command, values, id, launcher, onReady, write) 
     process.off('SIGINT', cancel);
     process.off('SIGTERM', cancel);
     engine?.close();
+    await evidence?.close?.();
   }
 }
 
@@ -81,7 +87,9 @@ export async function runCommand(command, values, id, launcher, onReady, write) 
 // but their bindings are used only for a run recorded before providers were journaled. The
 // checkout's settings are never read.
 async function cleanUp(command, options, values, flags) {
-  const wiring = await loadWiring({ tree: values.tree, profile: values.profile, flags, repo: false });
+  const wiring = await loadWiring({
+    tree: values.tree, profile: values.profile, flags, repo: false, pluginStore: values['plugin-store'],
+  });
   const opened = [];
   const open = (instance) => {
     const runtime = openInstance(wiring, instance);
@@ -93,7 +101,7 @@ async function cleanUp(command, options, values, flags) {
     engine: open(resolvePort(wiring, 'runtime').instance), processes: open(resolvePort(wiring, 'processes').instance),
   };
   try {
-    const cleanup = { ...options, engine: flags.runtime && open(flags.runtime), legacy };
+    const cleanup = { ...options, engine: flags.runtime && open(flags.runtime), registry: wiring.registry, legacy };
     return command === 'down'
       ? { version: runVersion, ...await downRun(cleanup) }
       : await collectRuns({ ...cleanup, apply: values.apply });

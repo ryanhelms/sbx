@@ -12,7 +12,7 @@ export function comparable(plan) {
 }
 
 // The state that the stages of one managed run share. Every stage takes this object as its first argument.
-export function createContext({ plan, executables, run, prepared, log }, options, authority, runtime, processes, verifyListener) {
+export function createContext({ plan, executables, plugins, run, prepared, log }, options, authority, runtime, processes, verifyListener) {
   const { root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure, builds, routeTargets } = prepared;
   const { engine, clock = Date.now, onReady, pollMs = 250 } = runtime;
   const endpoints = new Map();
@@ -50,7 +50,7 @@ export function createContext({ plan, executables, run, prepared, log }, options
       ...workload.probe?.argv ?? []].some((data) => carriesSensitive(data, workload))).map(({ id }) => id));
 
   return {
-    plan, run, log, options, authority, processes, verifyListener,
+    plan, plugins, run, log, options, authority, processes, verifyListener,
     root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure, builds, routeTargets,
     engine, clock, onReady, pollMs,
     endpoints, live, fixtures, listeners, seeds, jobStates, values, passwords, redact, containers,

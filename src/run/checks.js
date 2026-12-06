@@ -39,7 +39,9 @@ export async function checkRun({ store: path, tree: input, id: requested }) {
   return reply.result;
 }
 
-export async function httpAssertion(check, values, getTarget, signal, run) {
+// `judge` is the check's runner, when it names one. It sees the status and the body of a response that
+// already passed every test the core makes, and returns a failure code or nothing.
+export async function httpAssertion(check, values, getTarget, signal, run, judge) {
   const managed = references(check.url)[0];
   signal.throwIfAborted();
   const cancelled = Promise.withResolvers();
@@ -73,10 +75,13 @@ export async function httpAssertion(check, values, getTarget, signal, run) {
     const actualStatus = res.statusCode;
     const expectedStatus = check.status ?? 200;
     if (actualStatus !== expectedStatus) return { code: 'CHECK_STATUS', actualStatus, expectedStatus };
-    if (check.bodyIncludes !== undefined && !(await readBody(res, maxBody)).includes(check.bodyIncludes)) {
+    const body = check.bodyIncludes !== undefined || judge ? await readBody(res, maxBody) : undefined;
+    if (check.bodyIncludes !== undefined && !body.includes(check.bodyIncludes)) {
       return { code: 'CHECK_BODY', actualStatus, expectedStatus };
     }
     if (target.current && !target.current()) return { code: target.failure?.() ?? 'CHECK_IDENTITY' };
+    const code = await judge?.({ status: actualStatus, body });
+    if (code) return { code, actualStatus, expectedStatus };
     return { actualStatus, expectedStatus };
   });
 }

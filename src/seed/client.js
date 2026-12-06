@@ -25,21 +25,21 @@ export function replyRows(stdout, label) {
   throw new RunError('SEED_RESPONSE', `${label} did not return the expected seed response.`);
 }
 
-// The deadline, the statement limit and the cancellation that every command-line client shares.
-// A dialect gives the argv for one statement and reads the reply, or throws for a failed command.
-export function commandClient({ label, client, argv, reply }, execute, signal, timeoutMs) {
+// The deadline and the cancellation that every seed command shares. `run(build)` asks `build` for the
+// argv once the time left is known, runs it through the core's `execute`, and returns the result.
+export function boundedExecute(client, execute, signal, timeoutMs) {
   const budget = Math.min(timeoutMs ?? defaultJobMs, maxJobMs);
   const deadline = performance.now() + budget;
   const attempt = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
   const late = () => new RunError('JOB_TIMEOUT', 'The seed job exceeded its deadline.');
-  return async (sql) => {
+  const run = async (build) => {
     signal.throwIfAborted();
     const remaining = Math.floor(deadline - performance.now());
     if (remaining < 1) throw late();
-    if (Buffer.byteLength(sql) > maxStatement) throw new GenerationError('SEED_STATEMENT_LIMIT');
+    const argv = await build(remaining);
     let result;
     try {
-      result = await execute(argv(sqlText(sql), remaining), { timeoutMs: remaining, signal: attempt });
+      result = await execute(argv, { timeoutMs: remaining, signal: attempt });
     } catch (error) {
       signal.throwIfAborted();
       if (attempt.aborted) throw late();
@@ -53,6 +53,17 @@ export function commandClient({ label, client, argv, reply }, execute, signal, t
     if ([126, 127].includes(result.code)) {
       throw new RunError('SEED_CLIENT_UNAVAILABLE', `The owned image needs a usable ${client} executable.`);
     }
-    return reply(result, late);
+    return result;
   };
+  return { run, late };
+}
+
+// The statement limit that every command-line client shares. A dialect gives the argv for one
+// statement and reads the reply, or throws for a failed command.
+export function commandClient({ client, argv, reply }, execute, signal, timeoutMs) {
+  const { run, late } = boundedExecute(client, execute, signal, timeoutMs);
+  return async (sql) => reply(await run((remaining) => {
+    if (Buffer.byteLength(sql) > maxStatement) throw new GenerationError('SEED_STATEMENT_LIMIT');
+    return argv(sqlText(sql), remaining);
+  }), late);
 }

@@ -48,12 +48,12 @@ export const runCommands = [
   {
     type: 'down',
     usage: [`down [<run-id>] ${scope} [--docker-socket <path>]`],
-    options: { ...store, ...engine },
+    options: { ...store, ...engine, 'plugin-store': text },
     positionals: runId,
   },
   {
     type: 'gc',
     usage: [`gc ${scope} [--docker-socket <path>] [--apply]`],
-    options: { ...store, ...engine, apply: flag },
+    options: { ...store, ...engine, apply: flag, 'plugin-store': text },
   },
 ].map(run);

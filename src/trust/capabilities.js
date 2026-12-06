@@ -69,6 +69,9 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
     add('plugin', source.reader, { kind: 'reader', version: source.version, sha256: source.sha256, reads: source.reads });
   }
 
+  // So is every other plug-in the plan used: a recipe pack, a seeder or a check runner.
+  for (const { name, kind, version, sha256 } of plan.plugins ?? []) add('plugin', name, { kind, version, sha256 });
+
   for (const id of plan.identities ?? []) add('identity', id, { domain: 'example.test' });
 
   for (const [id, input] of Object.entries(inputs)) {
@@ -149,8 +152,8 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
   }
 
   for (const { id, executable, authenticated, mutating, url } of capabilities.checks) {
-    const { location, argv, method, environment, timeoutMs } = checks.get(id);
-    add('check', id, { method, authenticated, mutating, timeoutMs }, location, url);
+    const { location, argv, method, environment, timeoutMs, runner } = checks.get(id);
+    add('check', id, { method, authenticated, mutating, timeoutMs, ...(runner && { runner }) }, location, url);
     if (executable !== undefined) await hostCommand(id, 'check', executable, argv, location);
     for (const [key, value] of Object.entries(environment)) {
       add('environment', id, { phase: 'check', key }, location, value);
