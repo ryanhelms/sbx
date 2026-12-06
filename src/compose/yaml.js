@@ -87,3 +87,10 @@ export function decodeYaml(text, file, { redactErrors = false } = {}) {
 
   return decode(document.contents, 0, [], location(0));
 }
+
+/** Plain data for a decoded node tree. */
+export function toData(node) {
+  if (node.kind === 'mapping') return Object.fromEntries(Array.from(node.entries, ([key, value]) => [key, toData(value)]));
+  if (node.kind === 'sequence') return node.items.map(toData);
+  return node.value;
+}

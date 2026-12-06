@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { DiscoveryError } from '../errors.js';
 import { inventoryVersion } from '../inventory.js';
+import { loadRecipes } from '../recipes/index.js';
 import { readTree } from '../tree.js';
 import { apiVersion, defaultConfig, fail, readOverlay } from './config.js';
 import { classifyEnvironment, coverEnvFiles, makeEnvironmentRules } from './environment.js';
@@ -58,7 +59,8 @@ export async function compilePlan({ tree = process.cwd(), compose, config: reque
   const listeners = readListeners(config);
   const identities = Object.keys(config.data.identities ?? {}).sort();
   const values = valueCompiler(plans, inputs, listeners, new Set(identities));
-  classifyEnvironment(inventory, plans, config, makeEnvironmentRules(inventory, config), defaults, issues, values);
+  classifyEnvironment(inventory, plans, config, makeEnvironmentRules(inventory, config), defaults, issues, values,
+    await loadRecipes(workspace.root));
   if (issues.length && !draft) {
     const error = new DiscoveryError('UNCOVERED', 'Workload or environment classification is incomplete.', issues[0].location);
     error.issues = issues;

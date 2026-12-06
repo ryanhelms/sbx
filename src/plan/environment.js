@@ -1,11 +1,6 @@
 import { isExpression } from '../compose/fields.js';
 import { entries, fail, own } from './config.js';
 
-export const imageRecipes = [
-  { image: 'redis', generated: [] },
-  { image: 'postgres', generated: [{ key: 'POSTGRES_PASSWORD', bytes: 24, encoding: 'hex' }] },
-];
-
 export function coverEnvFiles(workload, config, active, issues) {
   const service = own(config.data.services, workload.id);
   const overrides = service?.envFiles ?? {};
@@ -129,13 +124,7 @@ function keptValue(row, rule, compose) {
   return literal(value);
 }
 
-function isOfficial(image, name) {
-  if (!image) return false;
-  const normalized = image.replace(/^(?:docker\.io\/)?library\//, '');
-  return normalized === name || normalized.startsWith(`${name}:`) || normalized.startsWith(`${name}@`);
-}
-
-export function classifyEnvironment(inventory, plans, config, rules, defaults, issues, values) {
+export function classifyEnvironment(inventory, plans, config, rules, defaults, issues, values, recipes) {
   const generated = new Map();
   function generation(spec, location) {
     const previous = generated.get(spec.id);
@@ -186,7 +175,7 @@ export function classifyEnvironment(inventory, plans, config, rules, defaults, i
       known.add(key);
     }
     if (useDefaults && workload.run === 'container' && !workload.build) {
-      const recipe = imageRecipes.find(({ image }) => isOfficial(workload.image, image));
+      const recipe = recipes.match(workload.image);
       if (!recipe) continue;
       workload.recipe = recipe.image;
       for (const { key, ...spec } of recipe.generated) {

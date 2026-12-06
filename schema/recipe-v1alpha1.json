@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://sbx.invalid/schema/recipe-v1alpha1.json",
+  "title": "sbx image recipe",
+  "description": "Safe local defaults for one official container image. A recipe is data. It can generate test values and name a seeder. It never stores a secret.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "image", "generated"],
+  "properties": {
+    "apiVersion": { "const": "recipe/v1alpha1" },
+    "image": {
+      "description": "Official image name without registry, tag or digest, such as postgres.",
+      "type": "string", "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+    },
+    "tags": {
+      "description": "Tags this recipe is limited to. An entry matches the same tag, or a tag that continues it after a dot or a hyphen: 16 matches 16, 16.3 and 16-alpine. Without this field the recipe matches every tag and digest.",
+      "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$" }
+    },
+    "generated": {
+      "description": "Environment keys the recipe fills with fresh random test values when the source leaves them unset.",
+      "type": "array", "maxItems": 32, "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["key", "bytes", "encoding"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "bytes": { "type": "integer", "minimum": 1, "maximum": 1024 },
+          "encoding": { "enum": ["hex", "base64", "base64url"] }
+        }
+      }
+    },
+    "ports": {
+      "description": "Ports the image listens on, for sources that do not declare them.",
+      "type": "array", "maxItems": 16, "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["target", "protocol"],
+        "properties": {
+          "target": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "protocol": { "enum": ["tcp", "http"] }
+        }
+      }
+    },
+    "probe": {
+      "description": "A cheap readiness test for the image.",
+      "type": "object", "additionalProperties": false, "required": ["kind", "port"],
+      "properties": {
+        "kind": { "enum": ["tcp", "http"] },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "path": { "type": "string", "pattern": "^/[^\\u0000-\\u0020]*$", "maxLength": 512 },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 }
+      },
+      "if": { "properties": { "kind": { "const": "tcp" } } },
+      "then": { "not": { "anyOf": [{ "required": ["path"] }, { "required": ["status"] }] } }
+    },
+    "storage": {
+      "description": "Data paths inside the container that get a run-owned volume.",
+      "type": "array", "maxItems": 16, "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["target"],
+        "properties": { "target": { "type": "string", "pattern": "^/[^\\u0000]+$", "maxLength": 512 } }
+      }
+    },
+    "connection": {
+      "description": "Named connection strings for the service. A value may hold ${...} references that are filled in once a run starts.",
+      "type": "object", "maxProperties": 16,
+      "propertyNames": { "pattern": "^[a-z][A-Za-z0-9]{0,31}$" },
+      "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 1024 }
+    },
+    "seeder": {
+      "description": "The seeder type that can fill this image's database, such as postgres.",
+      "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"
+    }
+  }
+}
