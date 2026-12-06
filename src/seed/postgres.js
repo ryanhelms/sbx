@@ -232,7 +232,7 @@ function psql(settings, execute, signal, timeoutMs) {
       '/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'LC_ALL=C',
       'PGCLIENTENCODING=UTF8', 'PGPASSFILE=/dev/null', 'PGCONNECT_TIMEOUT=2',
       'PGOPTIONS=-c search_path=pg_catalog -c row_security=off -c DateStyle=ISO -c TimeZone=UTC' +
-        ' -c client_min_messages=error -c statement_timeout=' + remaining,
+        ' -c client_min_messages=error -c lock_timeout=5000 -c statement_timeout=' + remaining,
       'psql', '--no-psqlrc', '--no-password', '--quiet', '--tuples-only', '--no-align',
       '--host=/var/run/postgresql', '--port=5432', '--username=' + settings.user, '--dbname=' + settings.name,
       '--set=ON_ERROR_STOP=1', '--set=VERBOSITY=sqlstate', '-c', sql,

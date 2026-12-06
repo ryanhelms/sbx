@@ -422,7 +422,8 @@ Review and approve the seed job as part of `sbx trust review` and enrollment.
 are seed 1, schema `public` and 10 rows per table. A seed job has a
 1,000-row limit per table, a 10,000-row limit overall, a 256-table catalog
 limit, a 96 KiB limit per SQL command, and a 120-second default deadline
-that `timeoutMs` can raise to 600 seconds. A job that finds no table in its
+that `timeoutMs` can raise to 600 seconds. A statement waits at most 5
+seconds for a lock, so a table your running app holds is reported as refused. A job that finds no table in its
 schemas fails with `SEED_NO_TABLES`; check that it runs after the migration.
 The `seeds` field in the `up` output and run record
 shows what was seeded, skipped, or left to the app. A table with existing

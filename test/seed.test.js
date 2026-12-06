@@ -374,6 +374,7 @@ test('Postgres accepts migrated rows, keeps an app login, and repeats rows acros
 }, async (t) => {
   const { dockerBackend } = await import('../src/run/docker.js');
   const { marks } = await import('../src/run/store.js');
+  const { seedDatabase } = await import('../src/seed/postgres.js');
   const socket = process.env.SBX_TEST_DOCKER_SOCKET ?? '/var/run/docker.sock';
   const preflight = dockerBackend(socket);
   let image;
@@ -504,6 +505,27 @@ test('Postgres accepts migrated rows, keeps an app login, and repeats rows acros
       assert.equal(Number(result.keepcase), 0);
       assert.equal(result.docket.length, 4);
       contents.push(result);
+      if (iteration === 0) {
+        // A running app can hold a lock. The seed reports that table instead of waiting it out.
+        const execute = (argv, command) =>
+          engine.exec(container.id, { id: container.id, labels: marks(record, container) }, argv, command);
+        const client = (text) => execute(['/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin', 'psql', '-XqwAt',
+          '-h', '/var/run/postgresql', '-U', 'wren', '-d', 'shale', '-v', 'ON_ERROR_STOP=1', '-c', text],
+        { timeoutMs: 20_000 });
+        assert.equal((await client('CREATE SCHEMA busy; CREATE TABLE busy.pinned (x integer)')).code, 0);
+        const holding = client('BEGIN; LOCK TABLE busy.pinned IN ROW EXCLUSIVE MODE; SELECT pg_sleep(9); COMMIT');
+        const held = "SELECT count(*) FROM pg_locks WHERE relation = 'busy.pinned'::regclass " +
+          "AND mode = 'RowExclusiveLock' AND granted";
+        for (let attempt = 0; (await client(held)).stdout.trim() !== '1'; attempt++) {
+          assert.ok(attempt < 50, 'The fixture lock was not taken.');
+        }
+        const report = { seed: 1, tables: [] };
+        await seedDatabase({ ...baseSeed, schemas: ['busy'], tables: {} }, report, execute,
+          new AbortController().signal, 30_000);
+        assert.deepEqual(report.tables.map(({ status, reason, sqlstate }) => [status, reason, sqlstate]),
+          [['skipped', 'SEED_REFUSED', '55P03']]);
+        assert.equal((await holding).code, 0);
+      }
     } finally {
       try {
         if (session) {

@@ -93,7 +93,7 @@ schema and then `public` for the insert and its deferred checks, so the app's
 triggers can use unqualified names. Generated numbers are positive. A job
 that finds no table in the selected schemas fails with `SEED_NO_TABLES`.
 The job's deadline is 120 seconds unless `timeoutMs` sets another, up to 600
-seconds. The database enforces arbitrary CHECK
+seconds. A statement waits at most 5 seconds for a lock. The database enforces arbitrary CHECK
 and exclusion constraints, expression and partial unique indexes, and
 references in required foreign key cycles. The generator does not solve
 those constraints. A failure under a default row count is reported and the
