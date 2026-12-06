@@ -6,9 +6,9 @@ plan. It runs the plan only after you approve it. Each run gets its own loopback
 ports, data and lifetime, and a journal that cleanup follows.
 
 sbx is an alpha. It can discover, validate, explain, approve, run and reconcile
-journaled instances. The name is provisional and the npm package is private.
-See [license information](NOTICE.md).
-([#8](https://github.com/ryanhelms/sbx/issues/8))
+journaled instances. The npm package is `@ryanhelms/sbx` and the command is
+`sbx`. The package is not published to an npm registry. It ships as a tarball
+on a GitHub Release. sbx is licensed under [Apache-2.0](#license).
 
 [SPEC.md](SPEC.md) is the normative specification. This file is the user guide
 and the reference.
@@ -87,6 +87,7 @@ and the reference.
   - [Gated tests](#gated-tests)
   - [Conformance](#conformance)
   - [Packaging](#packaging)
+- [License](#license)
 
 ## Requirements and install
 
@@ -109,7 +110,8 @@ node scripts/package-alpha.js "$release_dir"
 
 The command writes the versioned tarball, its `.sha256` sidecar and
 `installation.json` to the chosen release directory after verifying the exact
-tarball. The record gives the host and Node version, offline install output,
+tarball. The tarball takes npm's name for a scoped package:
+`ryanhelms-sbx-<version>.tgz`. The record gives the host and Node version, offline install output,
 and smoke test exits. The smoke test runs against a plain directory and a
 separate fixture with linked-worktree metadata. The command expects the three
 output filenames to be available and exits on a collision.
@@ -123,9 +125,21 @@ mkdir "$scratch/home" "$scratch/prefix"
 HOME="$scratch/home" npm install --offline --ignore-scripts --no-audit --no-fund \
   --global=false --no-save --no-package-lock --prefix "$scratch/prefix" \
   --cache "$scratch/cache" --userconfig "$scratch/user.npmrc" \
-  --globalconfig "$scratch/global.npmrc" "$release_dir/sbx-0.1.0-alpha.0.tgz"
+  --globalconfig "$scratch/global.npmrc" "$release_dir/ryanhelms-sbx-0.1.0-alpha.0.tgz"
 "$scratch/prefix/node_modules/.bin/sbx" --help
 ```
+
+The package installs to `node_modules/@ryanhelms/sbx` and its command is `sbx`.
+To put `sbx` on your `PATH`, install the tarball globally. Either give npm the
+file, or give it the URL of the asset on the GitHub Release.
+
+```sh
+npm install -g ./ryanhelms-sbx-0.1.0-alpha.0.tgz
+npm install -g https://github.com/ryanhelms/sbx/releases/download/v0.1.0-alpha.0/ryanhelms-sbx-0.1.0-alpha.0.tgz
+```
+
+`@ryanhelms/sbx` is not on an npm registry, so `npm install @ryanhelms/sbx`
+does not work. See [Packaging](#packaging).
 
 ## Quick start
 
@@ -2946,7 +2960,19 @@ suite.
 
 `node scripts/package-alpha.js "$release_dir"` builds and verifies the tarball.
 See [Build and install the tarball](#build-and-install-the-tarball). The
-package holds `bin/`, `src/`, `schema/`, `README.md` and `NOTICE.md`, with `ajv`
-and `yaml` bundled. `plugins/`, `test/` and `scripts/` are in the repo and not
+package is named `@ryanhelms/sbx`, and its tarball is
+`ryanhelms-sbx-<version>.tgz`. It holds `bin/`, `src/`, `schema/`, `README.md`,
+`LICENSE` and `NOTICE.md`, with `ajv` and `yaml` bundled. `plugins/`, `test/` and `scripts/` are in the repo and not
 in the package. `test/package.test.js` checks the file list, an offline install
-and the help text.
+and the help text. It also checks
+that a changed `LICENSE` changes the installed-package hash that trust records.
+
+The release is a GitHub Release that carries the tarball, its `.sha256` file
+and `installation.json`. Publication to an npm registry is not approved. The
+manifest keeps `"private": true`, so `npm publish` refuses to run.
+
+## License
+
+sbx is licensed under the Apache License, Version 2.0. See [`LICENSE`](LICENSE).
+The bundled dependencies keep their own licenses, which [`NOTICE.md`](NOTICE.md)
+lists.

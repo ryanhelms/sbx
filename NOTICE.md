@@ -1,8 +1,11 @@
 # License information
 
-No license has been granted for this project. The bundled dependencies retain
-their own licenses and copyright notices. Their full license texts are included
-in the corresponding directories under `node_modules/` in the npm tarball.
+sbx is licensed under the Apache License, Version 2.0. The full text is in
+[`LICENSE`](LICENSE).
+
+The bundled dependencies retain their own licenses and copyright notices. Their
+full license texts are included in the corresponding directories under
+`node_modules/` in the npm tarball.
 
 | Dependency | Version | License |
 | --- | --- | --- |

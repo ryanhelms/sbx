@@ -51,8 +51,10 @@ test('packed archive contains the CLI, docs, schema and all locked dependency li
       /^licen[cs]e(?:\.[a-z]+)?$/i.test(basename(file))), path + ' ' + license);
   }
   assert.ok(files.includes('NOTICE.md'));
+  assert.ok(files.includes('LICENSE'));
+  assert.equal(basename(tarball), 'ryanhelms-sbx-' + manifest.version + '.tgz');
   for (const file of files) {
-    assert.match(file, /^(?:(?:bin|src|schema|node_modules)\/|README\.md$|NOTICE\.md$|package\.json$)/);
+    assert.match(file, /^(?:(?:bin|src|schema|node_modules)\/|README\.md$|LICENSE$|NOTICE\.md$|package\.json$)/);
   }
 });
 
@@ -98,12 +100,22 @@ test('installed executable works after local offline installation by its package
   const { bin, installed, command } = await install(t);
   assert.equal(await realpath(bin), join(installed, manifest.bin[name]));
   const metadata = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
+  assert.equal(metadata.name, '@ryanhelms/sbx');
+  assert.equal(installed, join(dirname(dirname(dirname(bin))), 'node_modules', '@ryanhelms', 'sbx'));
+  assert.deepEqual(metadata.bin, { sbx: './bin/sbx.js' });
   assert.equal(metadata.private, true);
+  assert.equal(metadata.license, 'Apache-2.0');
+  assert.equal(lock.packages[''].license, 'Apache-2.0');
+  const license = await readFile(join(installed, 'LICENSE'));
+  assert.equal(createHash('sha256').update(license).digest('hex'),
+    createHash('sha256').update(await readFile(join(root, 'LICENSE'))).digest('hex'));
+  assert.match(license.toString(), /Apache License\s+Version 2\.0, January 2004/);
   assert.equal(metadata.version, manifest.version);
   assert.equal(metadata.engines.node, '24.x');
   for (const phase of ['preinstall', 'install', 'postinstall']) assert.equal(metadata.scripts?.[phase], undefined);
   const notice = await readFile(join(installed, 'NOTICE.md'), 'utf8');
-  assert.match(notice, /no license has been granted/i);
+  assert.match(notice, /licensed under the Apache License, Version 2\.0/);
+  assert.doesNotMatch(notice, /no license has been granted/i);
   for (const [path, { version, license }] of Object.entries(lock.packages).slice(1)) {
     const bundled = JSON.parse(await readFile(join(installed, path, 'package.json'), 'utf8'));
     assert.equal(bundled.version, version);
@@ -194,7 +206,7 @@ test('before the first run, lifecycle commands report no runs and write nothing'
   assert.deepEqual(await readdir(home), []);
 });
 
-test('installed trust rejects changed application source, schema and bundled dependency bytes', async (t) => {
+test('installed trust rejects changed application source, schema, license and bundled dependency bytes', async (t) => {
   const copy = await install(t);
   const tree = await makeTree(copy);
   const grantStore = join(copy.directory, 'grants');
@@ -206,6 +218,7 @@ test('installed trust rejects changed application source, schema and bundled dep
   for (const [file, change] of [
     ['src/plan/compiler.js', '\n// packaging identity probe\n'],
     ['schema/sandbox-v1alpha1.json', '\n '],
+    ['LICENSE', '\n '],
     ['node_modules/yaml/package.json', '\n '],
   ]) {
     await t.test(file, async () => {

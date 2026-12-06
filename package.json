@@ -1,8 +1,13 @@
 {
-  "name": "sbx",
+  "name": "@ryanhelms/sbx",
   "version": "0.1.0-alpha.0",
   "private": true,
   "description": "Discover runtime inputs and compile sandbox plans for a local development directory",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ryanhelms/sbx.git"
+  },
   "type": "module",
   "engines": {
     "node": "24.x"
@@ -14,6 +19,7 @@
     "bin/",
     "src/",
     "schema/",
+    "LICENSE",
     "NOTICE.md"
   ],
   "scripts": {
