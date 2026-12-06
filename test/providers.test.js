@@ -17,7 +17,7 @@ test('a registry checks provider shape, refuses duplicates and names known types
 });
 
 test('each built-in runtime opens with its type, its capabilities and the methods of its contract', () => {
-  assert.deepEqual(runtimeProviders.types(), ['docker', 'native', 'podman']);
+  assert.deepEqual(runtimeProviders.types(), ['docker', 'kubernetes', 'native', 'podman']);
   for (const type of runtimeProviders.types()) {
     const provider = runtimeProviders.get(type);
     const runtime = provider.open(type === 'native' ? undefined : { socket: '/nonexistent/sbx-test.sock' });

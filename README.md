@@ -471,8 +471,8 @@ services:
 - Trust review lists it as a `mount` row with the real host directory. A run
   without that row in its grant stops with `TRUST_MOUNT`. The directory is
   checked again just before the container is created.
-- The engine must list the `mount` capability. Docker does. Podman does not,
-  and a runtime plug-in has it only by declaring it. On an engine without it,
+- The engine must list the `mount` capability. Docker does. Podman and
+  Kubernetes do not, and a runtime plug-in has it only by declaring it. On an engine without it,
   `validate` fails with `PROVIDER_CAPABILITY`, and the engine is never sent a
   mount request.
 - Docker gets exactly one read-only bind of that directory. Its request check
@@ -702,6 +702,15 @@ no device, no publication and no label. The native engine takes no options.
 Docker API ignores a platform and would run the local image as it is, so sbx
 does not offer the option. A workload on Podman gets only `engineOptions.podman`.
 
+The Kubernetes schema is an allow-list too. It holds one option:
+
+| Option | Value | Effect |
+| --- | --- | --- |
+| `resources` | `{cpu, memory}`, and optionally `requests: {cpu, memory}` and `limits: {cpu, memory}` | CPU and memory of the pod's container. `cpu` and `memory` set the request and the limit to the same amount. `requests` and `limits` override them. CPU is a quantity such as `500m` or `1.5`. Memory is a quantity such as `512Mi` or `1Gi`. |
+
+Nothing else is accepted: no node selector, runtime class, service account,
+security context, host field, label or annotation.
+
 Engine options are part of the grant. Adding or changing one fails `trust
 check` and `up` with `TRUST_ENGINE_OPTIONS` until you review and enroll again. A
 plan without engine options compiles to the same plan and the same grant as
@@ -761,6 +770,8 @@ supports:
 
 - An **instance** is one configured provider with a name, a `type` and that type's
   options. Each type owns the schema of its options. Docker and Podman take `socket`.
+  Kubernetes takes `context`, `kubectl`, `kubeconfig` and `namespacePrefix`. See
+  [Running on a local Kubernetes cluster](#running-on-a-local-kubernetes-cluster).
 - A **binding** says which instance fills a port. It is an instance name or
   `{type: <type>}`. A type becomes `defaults.<type>` from the machine file. If
   there is none, it becomes the built-in instance of that type.
@@ -836,6 +847,7 @@ accept `--tree`, `--profile` and `--docker-socket`.
 | `PROVIDER_CAPABILITY` | The bound provider can't fill the port, or lacks something the plan needs. |
 | `PROVIDER_LOCATION` | The shared repo file defines an instance, or a binding carries options. |
 | `PROVIDER_REMOTE` | An instance, a flag or a run journal names an engine that is not on this machine. |
+| `PROVIDER_EXECUTABLE` | A bound instance names a program, such as `kubectl`, that is missing, not executable or inside the tree. |
 | `SETTINGS_SCOPE` | `defaults` appears outside the machine file, or `tools` appears in the shared repo file. |
 | `INVALID_SETTINGS`, `UNSUPPORTED_VERSION` | A file breaks the schema, or an instance's options break its type's schema. |
 | `SETTING_NOT_FOUND` | `config explain` was given a setting that doesn't exist. |
@@ -900,6 +912,151 @@ Rootless notes: the service runs as you, and so do the containers. Memory, CPU
 and process limits need cgroup v2 with those controllers delegated to your user.
 A `ulimits` value above your own hard limit fails at start. Ports below 1024
 inside a container are fine, because sbx lets Podman choose the loopback port.
+
+## Running on a local Kubernetes cluster
+
+The `kubernetes` provider type runs the container workloads of a plan on a
+cluster on this machine. The same `sandbox.yaml` runs on Docker or on the
+cluster. Only the settings change. [kind](https://kind.sigs.k8s.io/) is the
+tested cluster tool. k3d, minikube and Docker Desktop may work and are untested.
+`providers test` names the tool it found.
+
+Set up a kind cluster and load the images the plan uses. sbx never pulls or
+loads an image itself:
+
+```sh
+kind create cluster --name sbx
+# once for each image of the plan
+docker save --platform linux/arm64 busybox:1.37 -o busybox.tar
+kind load image-archive busybox.tar --name sbx
+```
+
+Use the platform of the cluster's nodes: `linux/arm64` or `linux/amd64`. The
+shorter `kind load docker-image busybox:1.37 --name sbx` is fine when Docker
+holds the image for one platform only. It fails with `content digest ... not
+found` when Docker uses the containerd image store and holds a multi-platform
+image.
+
+Your machine says where the cluster is and which `kubectl` reaches it:
+
+```yaml
+# ~/.config/sbx/config.yaml
+apiVersion: sbx.config/v1alpha1
+providers:
+  docker-local:
+    type: docker
+    socket: /var/run/docker.sock
+  kind-dev:
+    type: kubernetes
+    context: kind-sbx                 # must point at a cluster on this machine
+    kubectl: /usr/local/bin/kubectl   # absolute path, never searched for
+    kubeconfig: /home/me/.kube/config # optional, defaults to ~/.kube/config
+    namespacePrefix: sbx-             # optional, the default
+defaults:
+  docker: docker-local
+  kubernetes: kind-dev
+bindings:
+  runtime: docker-local
+```
+
+The repo picks engines by type, and offers the cluster under a profile:
+
+```yaml
+# .sbx/config.yaml
+apiVersion: sbx.config/v1alpha1
+bindings:
+  runtime: {type: docker}
+profiles:
+  k8s:
+    bindings:
+      runtime: {type: kubernetes}
+supports:
+  runtime: [docker, kubernetes]
+```
+
+```sh
+sbx providers test kind-dev      # identity, the cluster tool found, capabilities
+sbx validate --profile k8s       # fails early when the plan needs what the cluster cannot do
+sbx trust review --profile k8s   # the grant pins the provider type and kubectl
+sbx up --profile k8s             # same app, now in its own namespace
+```
+
+**What each resource becomes.**
+
+| Resource | Docker | Kubernetes (local cluster) |
+| --- | --- | --- |
+| Run boundary | Labels on every object | One namespace for each run network, named `<prefix><object token>` |
+| Network | Bridge network | The namespace, with a `NetworkPolicy` that allows traffic inside it and DNS only |
+| Volume | Named volume | `PersistentVolumeClaim` in the namespace, 1Gi, default storage class |
+| Workload | Container | One bare `Pod` with `restartPolicy: Never`, and a headless `Service` for each network alias |
+| Endpoint | Published on `127.0.0.1` | `kubectl port-forward --address 127.0.0.1`, started and owned by sbx |
+| Health | Engine health check | Readiness probe that runs the health command |
+| Engine identity | Daemon ID | Context name, UID of the `kube-system` namespace, and server URL |
+| Cleanup proof | Exact ID and labels | Exact UID and labels. A delete carries the UID as a precondition |
+
+**Safety rules.**
+
+- The cluster must be local. Before any other call sbx reads the context's
+  server URL with `kubectl config view --minify`. The host must be `127.0.0.1`,
+  `::1` or `localhost`, over HTTPS, with no proxy. Anything else fails with
+  `PROVIDER_REMOTE`. No setting allows a remote cluster. Every later call names
+  that server itself, so a kubeconfig that changes afterwards cannot redirect it.
+- A context that uses a credential plug-in (`exec` or `auth-provider`) is refused
+  with `ENGINE_UNSUPPORTED`. sbx starts no program but `kubectl`.
+- `kubectl` comes only from machine or private settings. It must live outside the
+  tree. The grant and the run journal pin it by real path and SHA-256. sbx hashes
+  it before use and again when the file changes. A different program fails with
+  `TRUST_PROVIDER` at `up` and with `ENGINE_KUBECTL` afterwards.
+- Every call passes `--context`, `--kubeconfig`, `--request-timeout` and
+  `--server`. It runs without a shell, with an empty environment, in its own
+  process group, with a time limit and bounded output. Manifests go in as JSON on
+  stdin.
+- A journal ID holds the object's kind, namespace, name and UID. A namespace is
+  deleted only when its UID still matches. The delete request carries the UID as
+  a precondition, so the API server refuses it if another namespace took the
+  name. sbx then waits until the namespace is gone.
+- A pod never has `privileged`, `hostNetwork`, `hostPID`, `hostIPC`, a `hostPath`
+  volume or a `hostPort`. Each pod drops all capabilities and adds back five:
+  `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID` and `SETUID`. An official database
+  image needs them to own its data directory and switch from root to its own
+  user. No option adds another. Each pod forbids privilege escalation, uses the `RuntimeDefault` seccomp profile, mounts
+  no service account token and gets no service links. The namespace enforces the
+  `baseline` Pod Security Standard as a second check. Images may run as root.
+- An endpoint is never a `NodePort`, `LoadBalancer`, `Ingress` or host port. sbx
+  picks a free loopback port and starts the port-forward as its own process. The
+  journal records it before it starts. The listener-ownership proof covers it,
+  and the supervisor starts it again if it exits.
+- A changed cluster identity blocks cleanup with `ENGINE_CHANGED`, as on Docker.
+- `down` and `gc` reopen the cluster from the run journal alone, with the pinned
+  `kubectl`.
+
+**Limits.**
+
+- **NetworkPolicy enforcement depends on the cluster's network plug-in.** sbx
+  writes the policy for every run and cannot see whether it is enforced. Recent
+  kind releases enforce it. On a plug-in that does not, pods of different runs
+  can reach each other.
+- **No outbound traffic. This differs from Docker.** On Docker a workload can
+  reach the internet and the host. On a cluster that enforces the policy it can
+  reach only the other workloads of its run, and DNS. A workload that downloads
+  something at start, or calls an outside API, works on Docker and fails here.
+  No setting opens it.
+- **Images are local only.** Each pod uses `imagePullPolicy: Never`. An image that
+  is not on every node fails with `IMAGE_NOT_LOCAL` and the command that loads
+  it. A node lists a loaded image after a few seconds. A node that holds very
+  many images lists only the largest.
+- **No builds.** As on Docker, an image must exist before `up`.
+- **TCP endpoints only.** A port-forward carries TCP. A plan with a UDP endpoint
+  fails `validate` with `PROVIDER_CAPABILITY`.
+- **Workload names are DNS labels.** A workload ID or alias with an uppercase
+  letter, a dot or an underscore is refused, because the Service takes that name.
+- **Few capabilities.** A workload that needs a capability outside the five
+  above, such as binding a port below 1024 as a non-root user or `NET_RAW` for
+  `ping`, will not work.
+- **Health is a readiness probe only.** No liveness probe is set, so the cluster
+  never restarts or kills a workload. sbx supervises it.
+- **Cost.** Each API call starts `kubectl` once. A removal waits until the object
+  is gone, so `down` takes several seconds.
 
 ## Approving a checkout family
 
@@ -1550,6 +1707,15 @@ Podman has the same opt-in tests. Run them on Linux, beside the service, with
 ```sh
 SBX_TEST_PODMAN=1 SBX_TEST_PODMAN_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" \
   node --test test/conformance.test.js test/podman.test.js
+```
+
+`npm test` skips Kubernetes too. To run the cluster tests, name a local cluster
+that has `busybox:1.37` loaded on its nodes:
+
+```sh
+SBX_TEST_KUBERNETES=1 SBX_TEST_KUBECTL=/usr/local/bin/kubectl SBX_TEST_KUBE_CONTEXT=kind-sbx \
+  node --test test/kubernetes.test.js test/conformance.test.js
+# SBX_TEST_KUBECONFIG=/abs/kubeconfig selects a kubeconfig other than ~/.kube/config
 ```
 
 The opt-in test uses the preloaded image, checks the gateway and the direct

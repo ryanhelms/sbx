@@ -2,6 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { imageSource } from '../images/index.js';
 import { RunError } from './errors.js';
+import { supports } from './providers.js';
 import { runtimeValues, unsupported } from './values.js';
 
 function command(raw, location) {
@@ -43,11 +44,18 @@ async function treeMount(workload, mounts, engine) {
 }
 
 // `granted` holds the tree mounts the grant approved, by workload. Without it no host path is ever sent.
-export function containerLauncher(run, engine, values, source = imageSource(), granted) {
+// `forwards` opens the endpoints of an engine that declares `forward` in place of `publish`. See ./forwards.js.
+export function containerLauncher(run, engine, values, source = imageSource(), granted, forwards) {
   const images = new Map();
   const named = new Map();
+  const forwarded = supports(engine, 'forward') && !supports(engine, 'publish');
   let network;
+  // An engine with scoped volumes keeps each volume inside the run network, so the request names it.
+  const scoped = supports(engine, 'scoped-volumes');
+  const volume = (logical) => run.create('volume', logical, scoped ? { network: { id: network } } : undefined);
   return {
+    // Restarts any forwarder of a workload that has exited.
+    restore: (id, opened) => forwards.restore(id, opened),
     async prepare(workloads) {
       if (!workloads.length) return;
       try {
@@ -74,7 +82,7 @@ export function containerLauncher(run, engine, values, source = imageSource(), g
       network ??= await run.create('network', 'private');
       const mounts = [];
       for (const { source, target, readOnly, noCopy } of workload.storage) {
-        if (!named.has(source)) named.set(source, await run.create('volume', source));
+        if (!named.has(source)) named.set(source, await volume(source));
         mounts.push({ volume: named.get(source), target, readOnly, noCopy });
       }
       for (const target of image.volumes) {
@@ -83,7 +91,7 @@ export function containerLauncher(run, engine, values, source = imageSource(), g
           unsupported('The image declares an unsupported volume target.', workload.location);
         }
         if (!mounts.some((mount) => mount.target === target)) {
-          mounts.push({ volume: await run.create('volume', workload.id + ':' + target), target });
+          mounts.push({ volume: await volume(workload.id + ':' + target), target });
         }
       }
       const id = await run.create('container', workload.id, {
@@ -94,14 +102,20 @@ export function containerLauncher(run, engine, values, source = imageSource(), g
           ({ target, protocol, host: bind, port: published })),
         health, engineOptions: workload.engineOptions?.[engine.type],
       });
-      const actual = await run.startContainer(id);
+      const started = await run.startContainer(id);
+      if (forwarded && workload.ports.length && !forwards) {
+        throw new RunError('ENGINE_PUBLICATION', 'This engine needs sbx to forward its endpoints. This entry point cannot.');
+      }
+      // The engine published nothing. sbx opens each endpoint itself, on a loopback port it picks.
+      const opened = forwarded && workload.ports.length ? await forwards.open(id, workload.ports) : undefined;
+      const actual = opened?.map(({ target, protocol, host, port }) => ({ target, protocol, host, port })) ?? started;
       if (actual.length !== workload.ports.length || workload.ports.some(({ target, protocol }) =>
         actual.filter((binding) => binding.host === '127.0.0.1' && binding.target === target &&
           binding.protocol === protocol && Number.isInteger(binding.port) &&
           binding.port > 0 && binding.port <= 65535).length !== 1)) {
         throw new RunError('ENGINE_PUBLICATION', 'The engine did not report exactly the requested loopback publications.');
       }
-      return { id, publications: actual };
+      return { id, publications: actual, ...(opened && { forwards: opened }) };
     },
   };
 }

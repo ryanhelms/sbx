@@ -5,6 +5,7 @@ import { createRegistry } from '../providers/registry.js';
 import { dockerEngineOptions } from './docker-intents.js';
 import { dockerBackend } from './docker.js';
 import { podmanBackend, podmanEngineOptions } from './podman.js';
+import { kubernetesBackend, kubernetesCapabilities, kubernetesEngineOptions, kubernetesSettings } from './kubernetes/index.js';
 import { processAdapter } from './processes.js';
 
 /**
@@ -42,6 +43,8 @@ import { processAdapter } from './processes.js';
  * @property {'volume'} kind
  * @property {string} name
  * @property {Record<string, string>} marks
+ * @property {{id: string}} [network] The exact ID of the run's network. Sent only to an engine that declares
+ *   `scoped-volumes`: its volumes live inside that network's boundary.
  *
  * @typedef {object} EndpointRequest A workload port reachable from this machine.
  * @property {number} target The port inside the workload.
@@ -98,6 +101,10 @@ import { processAdapter } from './processes.js';
  * @property {(id: string, expected: Expected, argv: string[], options?: object) => Promise<{stdout: string, stderr: string, code: number}>} exec
  * @property {(id: string, expected: Expected) => Promise<string>} logs
  * @property {(kind: string, id: string, expected: Expected) => Promise<void>} remove
+ * @property {(id: string, expected: Expected, endpoint: {target: number, port: number}) =>
+ *   Promise<{executable: string, args: string[], env: object}>} [forward] With the `forward` capability, in place of
+ *   `publish`: the command that forwards 127.0.0.1:`port` to a TCP port of the workload. The engine publishes
+ *   nothing. sbx picks the port and starts the command as its own process, so the run owns the listener.
  * @property {(kind: string, marks: object) => Promise<Array<{id: string, stamp?: string, labels: object}>>} [find]
  *   With the `find` capability: every object of one kind that carries all of these ownership marks. The
  *   core calls it only to settle a journaled create whose reply was lost, and checks each result itself.
@@ -119,13 +126,16 @@ import { processAdapter } from './processes.js';
  * @property {object} [settings] JSON Schema for the options of an instance of this type. No options when absent.
  * @property {string[]} [locations] Options that say where the engine is. Only machine or private settings set them.
  *   Each must name something on this machine. A value that reads as a remote address is refused.
+ * @property {string[]} [executables] Options that name a program the provider starts. The grant and the run journal
+ *   pin each by path and SHA-256, and `open` receives the pins as `{executables}`.
  * @property {object} [engineOptions] JSON Schema for a workload's `engineOptions.<type>` in the overlay. It is an
  *   allow-list: it must not hold a way to weaken a rule above. A type without one takes no engine options.
- * @property {(settings?: object) => ContainerRuntime | ProcessRuntime} open
+ * @property {(settings?: object, pins?: {executables?: object}) => ContainerRuntime | ProcessRuntime} open
  */
 
 export const runtimeCapabilities = Object.freeze([
-  'processes', 'containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs', 'find', 'mount',
+  'processes', 'containers', 'networks', 'volumes', 'scoped-volumes', 'images', 'publish', 'forward', 'exec', 'state', 'logs',
+  'find', 'mount',
 ]);
 
 /** Methods an opened runtime must have, by the kind of workload it runs. */
@@ -168,6 +178,17 @@ runtimeProviders.register({
 });
 
 runtimeProviders.register({
+  type: 'kubernetes', version: builtinVersion, workloads: 'container', capabilities: [...kubernetesCapabilities],
+  settings: kubernetesSettings,
+  locations: ['context', 'kubectl', 'kubeconfig'],
+  executables: ['kubectl'],
+  engineOptions: kubernetesEngineOptions,
+  open: (settings, { executables } = {}) => ({
+    type: 'kubernetes', capabilities: () => [...kubernetesCapabilities], ...kubernetesBackend(settings, executables?.kubectl),
+  }),
+});
+
+runtimeProviders.register({
   type: 'native', version: builtinVersion, workloads: 'native', capabilities: ['processes'],
   open: () => ({ type: 'native', capabilities: () => ['processes'], ...processAdapter() }),
 });
@@ -206,14 +227,15 @@ export function requireLocal(provider, options, at) {
 }
 
 /** Opens the provider a run recorded, from the journal alone. An instance with no location opens nothing. */
-export function reopenProvider({ type, options = {} }, registry = runtimeProviders) {
+export function reopenProvider({ type, options = {}, executables }, registry = runtimeProviders) {
   const provider = registry.get(type);
   requireLocal(provider, options);
-  return isLocated(provider, options) ? provider.open(options) : undefined;
+  if (!isLocated(provider, options)) return undefined;
+  return executables ? provider.open(options, { executables }) : provider.open(options);
 }
 
 // Test engines may not list capabilities. Then a method's presence stands for it.
-const methodFor = { exec: 'exec', state: 'state', logs: 'logs', images: 'image', find: 'find' };
+const methodFor = { exec: 'exec', state: 'state', logs: 'logs', images: 'image', find: 'find', forward: 'forward' };
 
 export function supports(engine, capability) {
   if (!engine) return false;
@@ -221,7 +243,7 @@ export function supports(engine, capability) {
   // Mounting a host directory is never assumed. An engine has it only by saying so.
   if (capability === 'mount') return false;
   const method = methodFor[capability];
-  return method ? typeof engine[method] === 'function' : true;
+  return method ? typeof engine[method] === 'function' : capability !== 'scoped-volumes';
 }
 
 /** What a compiled plan asks of its container engine, with the first workload that needs each item. */
@@ -229,11 +251,13 @@ export function requiredCapabilities(plan) {
   const needs = new Map();
   const need = (capability, workload) => { if (!needs.has(capability)) needs.set(capability, workload); };
   const containers = plan.capabilities?.containers ?? [];
+  // A forwarder carries TCP only. Any other endpoint needs an engine that publishes.
+  const direct = containers.find(({ ports }) => ports?.some(({ protocol }) => (protocol ?? 'tcp') !== 'tcp'));
   for (const { id, ports, storage, mount } of containers) {
     need('containers', id);
     need('networks', id);
     need('images', id);
-    if (ports?.length) need('publish', id);
+    if (ports?.length) need('publish', direct?.id ?? id);
     if (storage?.length) need('volumes', id);
     if (mount) need('mount', id);
   }
@@ -241,9 +265,14 @@ export function requiredCapabilities(plan) {
     if (containers.some((container) => container.id === id) && !probe?.disabled) need('state', id);
   }
   for (const job of plan.capabilities?.jobs ?? []) if (job.seed) need('exec', job.id);
-  return [...needs].map(([capability, workload]) => ({ capability, workload }));
+  return [...needs].map(([capability, workload]) => ({
+    capability, workload, ...(capability === 'publish' && !direct && { alternatives: ['forward'] }),
+  }));
 }
 
+/** Whether `has` covers one need, by the capability itself or by one that stands in for it. */
+export const meets = ({ capability, alternatives = [] }, has) => [capability, ...alternatives].some(has);
+
 export function missingCapabilities(plan, engine) {
-  return requiredCapabilities(plan).filter(({ capability }) => !supports(engine, capability));
+  return requiredCapabilities(plan).filter((need) => !meets(need, (capability) => supports(engine, capability)));
 }

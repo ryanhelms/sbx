@@ -94,7 +94,10 @@ function validResource(run, resource) {
 const validProvider = (entry) => isMap(entry) && typeof entry.instance === 'string' && entry.instance.length > 0 &&
   typeof entry.type === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(entry.type) &&
   (entry.version === null || typeof entry.version === 'string') && isMap(entry.options) &&
-  Object.values(entry.options).every((value) => ['string', 'number', 'boolean'].includes(typeof value));
+  Object.values(entry.options).every((value) => ['string', 'number', 'boolean'].includes(typeof value)) &&
+  // The programs the provider starts, as pinned at `up`. Cleanup hashes each again before it uses it.
+  (entry.executables === undefined || (isMap(entry.executables) && Object.values(entry.executables).every((pin) =>
+    isMap(pin) && typeof pin.path === 'string' && isAbsolute(pin.path) && /^[a-f0-9]{64}$/.test(pin.sha256 ?? ''))));
 const validProviders = (providers) => providers === undefined || (isMap(providers) &&
   Object.entries(providers).every(([port, entry]) => ['runtime', 'processes'].includes(port) && validProvider(entry)));
 

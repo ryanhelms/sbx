@@ -1,8 +1,10 @@
 import { realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { DiscoveryError } from '../errors.js';
+import { isWithin } from '../files.js';
 import { evidenceRegistry, runtimeRegistry } from '../plugins/runtime.js';
-import { isLocated, reopenProvider, requireLocal, requiredCapabilities, runtimeProviders } from '../run/providers.js';
+import { isLocated, meets, reopenProvider, requireLocal, requiredCapabilities, runtimeProviders } from '../run/providers.js';
+import { executableIdentity } from '../trust/identity.js';
 import { readTree } from '../tree.js';
 import { machineSettings, optionErrors, own, readSettings, schemaLocation } from './settings.js';
 
@@ -173,7 +175,27 @@ export function resolveEvidence(wiring) {
 }
 
 /** Opens an instance. An instance with no location opens nothing, as when no engine was accepted. */
-export const openInstance = ({ registry }, { type, options }) => reopenProvider({ type, options }, registry);
+export const openInstance = ({ registry }, { type, options }, executables) =>
+  reopenProvider({ type, options, executables }, registry);
+
+/**
+ * Pins the programs an instance names, such as `kubectl`: the real path and the SHA-256 of each. A
+ * program is never searched for, and it must live outside the tree.
+ */
+export async function pinExecutables({ registry, root }, { name, type, options, source }) {
+  const pins = {};
+  for (const key of registry.get(type).executables ?? []) {
+    const location = locationOf(source);
+    if (typeof options[key] !== 'string') {
+      fail('PROVIDER_EXECUTABLE', `The ${type} provider "${name}" needs "${key}": an absolute path to the program.`, location);
+    }
+    const { path, sha256 } = await executableIdentity(options[key], 'PROVIDER_EXECUTABLE', (real) => {
+      if (isWithin(root, real)) fail('PROVIDER_EXECUTABLE', `The "${key}" of a provider must live outside the tree.`, location);
+    }, location);
+    pins[key] = { path, sha256 };
+  }
+  return Object.keys(pins).length ? pins : undefined;
+}
 
 /**
  * What a grant and a run journal keep of the instance bound to each port: its name, type and
@@ -205,9 +227,15 @@ export async function resolveProviders(options) {
   ];
   const plugins = filled
     .filter(([, provider]) => provider.plugin).map(([port, { plugin }]) => ({ port, ...plugin }));
+  const records = providerRecords(bound, wiring.registry);
+  for (const port of Object.keys(ports)) {
+    const executables = await pinExecutables(wiring, bound[port].instance);
+    if (executables) records[port].executables = executables;
+  }
   return {
-    ...bound, evidence, wiring, plugins, records: providerRecords(bound, wiring.registry),
-    open: (port) => (port === evidencePort.name ? evidence.provider.open() : openInstance(wiring, bound[port].instance)),
+    ...bound, evidence, wiring, plugins, records,
+    open: (port) => (port === evidencePort.name ? evidence.provider.open()
+      : openInstance(wiring, bound[port].instance, records[port].executables)),
   };
 }
 
@@ -218,9 +246,9 @@ export function checkCapabilities(plan, bound) {
     ...(plan.capabilities?.native ?? []).slice(0, 1)
       .map(({ id }) => ({ capability: 'processes', workload: id, port: 'processes' })),
   ];
-  for (const { capability, workload, port } of needs) {
+  for (const { capability, workload, port, ...need } of needs) {
     const { instance, capabilities } = bound[port];
-    if (capabilities.includes(capability)) continue;
+    if (meets({ capability, ...need }, (name) => capabilities.includes(name))) continue;
     fail('PROVIDER_CAPABILITY', `The ${instance.type} provider "${instance.name}" cannot provide "${capability}", which ` +
       `"${workload}" needs.`, plan.workloads?.find(({ id }) => id === workload)?.location);
   }
