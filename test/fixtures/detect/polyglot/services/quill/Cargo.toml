@@ -1,0 +1,10 @@
+[package]
+name = "quill"
+rust-version = "1.78"
+
+[dependencies]
+axum = "0.7"
+redis = { version = "0.25", features = ["tokio-comp"] }
+
+[dependencies.tokio-postgres]
+version = "0.7"

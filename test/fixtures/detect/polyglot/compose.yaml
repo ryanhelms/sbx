@@ -1,0 +1,9 @@
+services:
+  cache:
+    image: redis:7
+    ports: ["6379"]
+    environment:
+      CACHE_MODE: invented-compose-value
+  ledger:
+    build: ./services/ledger
+    command: [python, -m, ledger]

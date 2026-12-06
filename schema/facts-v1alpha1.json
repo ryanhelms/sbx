@@ -1,0 +1,454 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://sbx.invalid/schema/facts-v1alpha1.json",
+  "title": "sbx detected facts, v1alpha1",
+  "description": "The report that `sbx detect` prints. `#/definitions/fact` is one fact as a detector returns it, after the core adds the detector name. A fact never holds the value of an environment variable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "tree", "facts", "decisions", "warnings", "skipped", "limits"],
+  "properties": {
+    "version": { "const": 1 },
+    "tree": { "type": "object", "required": ["root", "kind"] },
+    "app": { "$ref": "#/definitions/fields/properties/path" },
+    "facts": { "type": "array", "items": { "$ref": "#/definitions/merged" } },
+    "decisions": { "type": "array", "items": { "$ref": "#/definitions/decision" } },
+    "warnings": { "type": "array", "items": { "$ref": "#/definitions/warning" } },
+    "skipped": {
+      "description": "How many entries the scan left unread, by reason.",
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "limits": { "$ref": "#/definitions/limits" }
+  },
+  "definitions": {
+    "fields": {
+      "description": "Every field a fact can carry. Which ones a fact has depends on its kind.",
+      "type": "object",
+      "properties": {
+        "workload": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "A workload ID, such as web."
+        },
+        "service": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "A backing service, named after its official image, such as postgres."
+        },
+        "runtime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "A language runtime, such as node."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "An environment key name. Its value is never read."
+        },
+        "job": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f]+$" },
+        "framework": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f]+$" },
+        "ecosystem": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "The package ecosystem a package manager serves, such as node."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "The name of one of several setup commands."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "A tree-relative path."
+        },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "env": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "The environment key the workload reads its port from."
+        },
+        "version": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f]+$" },
+        "image": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f]+$" },
+        "build": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "A build context or Dockerfile, as written."
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "A command line. Inline KEY=value pairs are redacted."
+        },
+        "manager": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f]+$" }
+      }
+    },
+    "tier": { "enum": ["declared", "configured", "inferred", "suggested"] },
+    "kind": {
+      "enum": [
+        "workload",
+        "start-command",
+        "test-command",
+        "build-command",
+        "setup-command",
+        "port",
+        "runtime-version",
+        "service-need",
+        "environment-key",
+        "migration-job",
+        "seed-job",
+        "health-path",
+        "package-manager",
+        "framework",
+        "compose-file"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "line"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "Tree-relative path of the file the fact came from."
+        },
+        "line": { "type": "integer", "minimum": 1 },
+        "quote": { "type": "string", "maxLength": 160, "description": "A short excerpt. Never an environment value." }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["detector", "file", "line"],
+      "properties": {
+        "detector": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "Tree-relative path of the file the fact came from."
+        },
+        "line": { "type": "integer", "minimum": 1 },
+        "quote": { "type": "string", "maxLength": 160, "description": "A short excerpt. Never an environment value." }
+      }
+    },
+    "fact": {
+      "description": "One claim from one detector, with the file and line it came from.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "tier", "detector", "source"],
+      "properties": {
+        "kind": { "$ref": "#/definitions/kind" },
+        "tier": { "$ref": "#/definitions/tier" },
+        "detector": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+        "source": { "$ref": "#/definitions/source" },
+        "workload": { "$ref": "#/definitions/fields/properties/workload" },
+        "service": { "$ref": "#/definitions/fields/properties/service" },
+        "runtime": { "$ref": "#/definitions/fields/properties/runtime" },
+        "key": { "$ref": "#/definitions/fields/properties/key" },
+        "job": { "$ref": "#/definitions/fields/properties/job" },
+        "framework": { "$ref": "#/definitions/fields/properties/framework" },
+        "ecosystem": { "$ref": "#/definitions/fields/properties/ecosystem" },
+        "name": { "$ref": "#/definitions/fields/properties/name" },
+        "path": { "$ref": "#/definitions/fields/properties/path" },
+        "port": { "$ref": "#/definitions/fields/properties/port" },
+        "env": { "$ref": "#/definitions/fields/properties/env" },
+        "version": { "$ref": "#/definitions/fields/properties/version" },
+        "image": { "$ref": "#/definitions/fields/properties/image" },
+        "build": { "$ref": "#/definitions/fields/properties/build" },
+        "command": { "$ref": "#/definitions/fields/properties/command" },
+        "manager": { "$ref": "#/definitions/fields/properties/manager" }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "workload" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "start-command" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "test-command" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "build-command" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "setup-command" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "port" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "runtime-version" } } }, "then": { "required": ["runtime"] } },
+        { "if": { "properties": { "kind": { "const": "service-need" } } }, "then": { "required": ["service"] } },
+        { "if": { "properties": { "kind": { "const": "environment-key" } } }, "then": { "required": ["key"] } },
+        { "if": { "properties": { "kind": { "const": "migration-job" } } }, "then": { "required": ["job"] } },
+        { "if": { "properties": { "kind": { "const": "seed-job" } } }, "then": { "required": ["job"] } },
+        { "if": { "properties": { "kind": { "const": "health-path" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "package-manager" } } }, "then": { "required": ["ecosystem"] } },
+        { "if": { "properties": { "kind": { "const": "framework" } } }, "then": { "required": ["framework"] } },
+        { "if": { "properties": { "kind": { "const": "compose-file" } } }, "then": { "required": ["path"] } },
+        {
+          "if": { "properties": { "kind": { "const": "port" } } },
+          "then": { "anyOf": [{ "required": ["port"] }, { "required": ["env"] }] }
+        }
+      ]
+    },
+    "merged": {
+      "description": "The facts about one subject after the merge. `conflicts` names the fields a same-tier disagreement left open.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "tier", "evidence", "overridden"],
+      "properties": {
+        "kind": { "$ref": "#/definitions/kind" },
+        "tier": { "$ref": "#/definitions/tier" },
+        "workload": { "$ref": "#/definitions/fields/properties/workload" },
+        "service": { "$ref": "#/definitions/fields/properties/service" },
+        "runtime": { "$ref": "#/definitions/fields/properties/runtime" },
+        "key": { "$ref": "#/definitions/fields/properties/key" },
+        "job": { "$ref": "#/definitions/fields/properties/job" },
+        "framework": { "$ref": "#/definitions/fields/properties/framework" },
+        "ecosystem": { "$ref": "#/definitions/fields/properties/ecosystem" },
+        "name": { "$ref": "#/definitions/fields/properties/name" },
+        "path": { "$ref": "#/definitions/fields/properties/path" },
+        "port": { "$ref": "#/definitions/fields/properties/port" },
+        "env": { "$ref": "#/definitions/fields/properties/env" },
+        "version": { "$ref": "#/definitions/fields/properties/version" },
+        "image": { "$ref": "#/definitions/fields/properties/image" },
+        "build": { "$ref": "#/definitions/fields/properties/build" },
+        "command": { "$ref": "#/definitions/fields/properties/command" },
+        "manager": { "$ref": "#/definitions/fields/properties/manager" },
+        "review": { "const": true, "description": "Set on inferred and suggested facts. A person must accept them." },
+        "conflicts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "workload",
+              "service",
+              "runtime",
+              "key",
+              "job",
+              "framework",
+              "ecosystem",
+              "name",
+              "path",
+              "port",
+              "env",
+              "version",
+              "image",
+              "build",
+              "command",
+              "manager"
+            ]
+          }
+        },
+        "evidence": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/evidence" } },
+        "overridden": { "type": "array", "items": { "$ref": "#/definitions/overridden" } }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "workload" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "start-command" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "test-command" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "build-command" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "setup-command" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "port" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "runtime-version" } } }, "then": { "required": ["runtime"] } },
+        { "if": { "properties": { "kind": { "const": "service-need" } } }, "then": { "required": ["service"] } },
+        { "if": { "properties": { "kind": { "const": "environment-key" } } }, "then": { "required": ["key"] } },
+        { "if": { "properties": { "kind": { "const": "migration-job" } } }, "then": { "required": ["job"] } },
+        { "if": { "properties": { "kind": { "const": "seed-job" } } }, "then": { "required": ["job"] } },
+        { "if": { "properties": { "kind": { "const": "health-path" } } }, "then": { "required": ["workload"] } },
+        { "if": { "properties": { "kind": { "const": "package-manager" } } }, "then": { "required": ["ecosystem"] } },
+        { "if": { "properties": { "kind": { "const": "framework" } } }, "then": { "required": ["framework"] } },
+        { "if": { "properties": { "kind": { "const": "compose-file" } } }, "then": { "required": ["path"] } }
+      ]
+    },
+    "overridden": {
+      "description": "A fact from a lower tier. `agrees` says whether it matches the chosen values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tier", "detector", "source", "agrees"],
+      "properties": {
+        "tier": { "$ref": "#/definitions/tier" },
+        "detector": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+        "source": { "$ref": "#/definitions/source" },
+        "agrees": { "type": "boolean" },
+        "workload": { "$ref": "#/definitions/fields/properties/workload" },
+        "service": { "$ref": "#/definitions/fields/properties/service" },
+        "runtime": { "$ref": "#/definitions/fields/properties/runtime" },
+        "key": { "$ref": "#/definitions/fields/properties/key" },
+        "job": { "$ref": "#/definitions/fields/properties/job" },
+        "framework": { "$ref": "#/definitions/fields/properties/framework" },
+        "ecosystem": { "$ref": "#/definitions/fields/properties/ecosystem" },
+        "name": { "$ref": "#/definitions/fields/properties/name" },
+        "path": { "$ref": "#/definitions/fields/properties/path" },
+        "port": { "$ref": "#/definitions/fields/properties/port" },
+        "env": { "$ref": "#/definitions/fields/properties/env" },
+        "version": { "$ref": "#/definitions/fields/properties/version" },
+        "image": { "$ref": "#/definitions/fields/properties/image" },
+        "build": { "$ref": "#/definitions/fields/properties/build" },
+        "command": { "$ref": "#/definitions/fields/properties/command" },
+        "manager": { "$ref": "#/definitions/fields/properties/manager" }
+      }
+    },
+    "decision": {
+      "description": "A choice for a person. sbx never picks between facts of one tier.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "kind", "message", "candidates"],
+      "properties": {
+        "code": { "const": "DETECT_CONFLICT" },
+        "kind": {
+          "enum": [
+            "workload",
+            "start-command",
+            "test-command",
+            "build-command",
+            "setup-command",
+            "port",
+            "runtime-version",
+            "service-need",
+            "environment-key",
+            "migration-job",
+            "seed-job",
+            "health-path",
+            "package-manager",
+            "framework",
+            "compose-file",
+            "app"
+          ]
+        },
+        "tier": { "$ref": "#/definitions/tier" },
+        "message": { "type": "string" },
+        "workload": { "$ref": "#/definitions/fields/properties/workload" },
+        "service": { "$ref": "#/definitions/fields/properties/service" },
+        "runtime": { "$ref": "#/definitions/fields/properties/runtime" },
+        "key": { "$ref": "#/definitions/fields/properties/key" },
+        "job": { "$ref": "#/definitions/fields/properties/job" },
+        "framework": { "$ref": "#/definitions/fields/properties/framework" },
+        "ecosystem": { "$ref": "#/definitions/fields/properties/ecosystem" },
+        "name": { "$ref": "#/definitions/fields/properties/name" },
+        "path": { "$ref": "#/definitions/fields/properties/path" },
+        "port": { "$ref": "#/definitions/fields/properties/port" },
+        "env": { "$ref": "#/definitions/fields/properties/env" },
+        "version": { "$ref": "#/definitions/fields/properties/version" },
+        "image": { "$ref": "#/definitions/fields/properties/image" },
+        "build": { "$ref": "#/definitions/fields/properties/build" },
+        "command": { "$ref": "#/definitions/fields/properties/command" },
+        "manager": { "$ref": "#/definitions/fields/properties/manager" },
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "workload",
+              "service",
+              "runtime",
+              "key",
+              "job",
+              "framework",
+              "ecosystem",
+              "name",
+              "path",
+              "port",
+              "env",
+              "version",
+              "image",
+              "build",
+              "command",
+              "manager"
+            ]
+          }
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["evidence"],
+            "properties": {
+              "workload": { "$ref": "#/definitions/fields/properties/workload" },
+              "service": { "$ref": "#/definitions/fields/properties/service" },
+              "runtime": { "$ref": "#/definitions/fields/properties/runtime" },
+              "key": { "$ref": "#/definitions/fields/properties/key" },
+              "job": { "$ref": "#/definitions/fields/properties/job" },
+              "framework": { "$ref": "#/definitions/fields/properties/framework" },
+              "ecosystem": { "$ref": "#/definitions/fields/properties/ecosystem" },
+              "name": { "$ref": "#/definitions/fields/properties/name" },
+              "path": { "$ref": "#/definitions/fields/properties/path" },
+              "port": { "$ref": "#/definitions/fields/properties/port" },
+              "env": { "$ref": "#/definitions/fields/properties/env" },
+              "version": { "$ref": "#/definitions/fields/properties/version" },
+              "image": { "$ref": "#/definitions/fields/properties/image" },
+              "build": { "$ref": "#/definitions/fields/properties/build" },
+              "command": { "$ref": "#/definitions/fields/properties/command" },
+              "manager": { "$ref": "#/definitions/fields/properties/manager" },
+              "workloads": { "type": "array", "items": { "$ref": "#/definitions/fields/properties/workload" } },
+              "evidence": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/evidence" } }
+            }
+          }
+        }
+      }
+    },
+    "warning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^[A-Z][A-Z_]*$" },
+        "message": { "type": "string" },
+        "detector": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+        "file": { "$ref": "#/definitions/fields/properties/path" },
+        "line": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maxEntries",
+        "maxDepth",
+        "maxFileBytes",
+        "maxPrefixBytes",
+        "maxTotalBytes",
+        "maxFacts",
+        "maxMilliseconds",
+        "hit"
+      ],
+      "properties": {
+        "maxEntries": { "type": "integer", "minimum": 0 },
+        "maxDepth": { "type": "integer", "minimum": 0 },
+        "maxFileBytes": { "type": "integer", "minimum": 0 },
+        "maxPrefixBytes": { "type": "integer", "minimum": 0 },
+        "maxTotalBytes": { "type": "integer", "minimum": 0 },
+        "maxFacts": { "type": "integer", "minimum": 0 },
+        "maxMilliseconds": { "type": "integer", "minimum": 0 },
+        "hit": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "limit", "message"],
+            "properties": {
+              "code": { "const": "DETECT_LIMIT" },
+              "limit": { "enum": ["maxEntries", "maxDepth", "maxFileBytes", "maxTotalBytes", "maxFacts", "maxMilliseconds"] },
+              "message": { "type": "string" },
+              "file": { "$ref": "#/definitions/fields/properties/path" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

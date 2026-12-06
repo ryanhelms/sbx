@@ -1,0 +1,3 @@
+# Process types
+web: LEDGER_KEY=invented-procfile-value gunicorn ledger.wsgi
+worker: python -m ledger.worker
