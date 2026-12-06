@@ -63,6 +63,14 @@ function numeric(next, precision = 10, scale = 3) {
   return padded.slice(0, -scale) + '.' + padded.slice(-scale);
 }
 
+// The column types the generator knows. A seeder maps its own database's types to these names in
+// the catalog it returns. A column of any other type is reported as unsupported.
+export const columnTypes = Object.freeze([
+  'bool', 'int2', 'int4', 'int8', 'oid', 'numeric', 'money', 'float4', 'float8', 'enum', 'text', 'varchar', 'name',
+  'bpchar', 'date', 'time', 'timetz', 'timestamp', 'timestamptz', 'interval', 'uuid', 'json', 'jsonb', 'bytea', 'inet',
+  'cidr', 'macaddr', 'macaddr8', 'bit', 'varbit', 'array',
+]);
+
 // Numbers are positive so that ordinary range checks such as CHECK (price > 0) hold.
 function setting(column, next) {
   const { length, type, labels, precision, scale } = column;
