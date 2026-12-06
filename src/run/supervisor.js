@@ -5,9 +5,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DiscoveryError } from '../errors.js';
 import { withApprovedPlan } from '../trust/index.js';
 import { RunError } from './errors.js';
+import { createEvents, runEmitter } from './events.js';
 import { isProcessIdentity, kinds, marks, objectName, openRunStore, runVersion, scopedTree, selectRun } from './store.js';
 import { launchContainers } from './containers.js';
-import { openRunLog } from './logs.js';
+import { openEventLog, openRunLog } from './logs.js';
+import { enter } from './state.js';
 
 const conflicts = {
   CREATION_UNCERTAIN: 'No create reply was recorded. The object may exist.',
@@ -42,7 +44,15 @@ async function checkEngine(record, engine) {
   }
 }
 
-function journalController(store, record, engine) {
+// Stores a status change, then announces it. A repeated state is announced only with a reason.
+async function move(store, record, to, emit, reason = null) {
+  const from = record.status;
+  enter(record, to);
+  await store.save(record);
+  if (from !== to || reason) emit?.('status', { from, to, reason });
+}
+
+function journalController(store, record, engine, emit) {
   let pending = Promise.resolve();
   let closed = false;
   function serialize(effect) {
@@ -85,11 +95,19 @@ function journalController(store, record, engine) {
       workPath: store.workPath(record.id),
       saveIdentities: (identities) => store.saveIdentities(record.id, identities),
       stopRequested: () => store.stopRequested(record.id),
+      emit,
       update(status, summary) {
         return serialize(async () => {
-          record.status = status;
+          const from = record.status;
+          const last = record.summary?.evidence;
+          const { reason = null, step } = summary?.evidence ?? {};
+          enter(record, status);
           record.summary = summary;
           await store.save(record);
+          // Each poll confirms the state. Only a change of state, reason or step is an event.
+          if (from !== status || reason !== (last?.reason ?? null) || step !== last?.step) {
+            emit('status', { from, to: status, reason, step });
+          }
         });
       },
       inspectResource(kind, id, read) {
@@ -180,7 +198,7 @@ function journalController(store, record, engine) {
 }
 
 export async function superviseRun(options, authority, {
-  store: path, engine, processes, clock = Date.now, managed = false, preflight, createStore = false,
+  store: path, engine, processes, clock = Date.now, managed = false, preflight, createStore = false, events: observers,
 }, effect) {
   return withApprovedPlan(options, authority, async ({ plan, executables }) => {
     const prepared = await preflight?.(plan, executables);
@@ -199,25 +217,31 @@ export async function superviseRun(options, authority, {
     if (managed) record.managed = true;
     return store.lock(record.id, async () => {
       await store.save(record);
-      const controller = journalController(store, record, engine);
+      const events = createEvents();
+      if (observers) events.subscribe(observers.publish);
+      const emit = runEmitter(events, record, clock);
+      const controller = journalController(store, record, engine, emit);
       let log;
+      let eventLog;
       try {
         if (managed) {
           log = openRunLog(controller.run.logPath);
+          eventLog = openEventLog(store.eventsPath(record.id));
+          events.subscribe(eventLog.append);
           await mkdir(controller.run.workPath, { mode: 0o700 });
         }
+        emit('status', { from: null, to: 'starting', reason: null });
         const result = await effect({ plan, executables, run: controller.run, prepared, log });
         await controller.close();
-        if (managed) return await reconcile(store, record, { engine, processes });
-        record.status = 'unknown';
-        await store.save(record);
+        if (managed) return await reconcile(store, record, { engine, processes, emit });
+        await move(store, record, 'unknown', emit);
         return { record, result };
       } catch (error) {
         await controller.close().catch(() => {});
         const failure = error instanceof RunError || error instanceof DiscoveryError
           ? error : new RunError('RUN_START_FAILED', 'The run stopped during startup.');
         try {
-          const { issues } = await reconcile(store, record, { engine, processes }, 'failed');
+          const { issues } = await reconcile(store, record, { engine, processes, emit }, 'failed');
           failure.issues = issues;
         } catch {
           failure.issues = [issue('REMOVE_FAILED')];
@@ -228,6 +252,7 @@ export async function superviseRun(options, authority, {
         throw failure;
       } finally {
         log?.close();
+        eventLog?.close();
       }
     }, true);
   });
@@ -253,11 +278,23 @@ async function stopProcess(item, processes, directory) {
   }
 }
 
-async function reconcile(store, record, { engine, processes }, complete = 'stopped') {
+// Cleanup by down or gc continues the event log of a managed run when it has one.
+async function reconcile(store, record, runtime, complete) {
+  if (runtime.emit || !record.managed || record.status === 'stopped') return drain(store, record, runtime, complete);
+  const events = createEvents();
+  const log = openEventLog(store.eventsPath(record.id), false);
+  if (log) events.subscribe(log.append);
+  try {
+    return await drain(store, record, { ...runtime, emit: runEmitter(events, record, runtime.clock) }, complete);
+  } finally {
+    log?.close();
+  }
+}
+
+async function drain(store, record, { engine, processes, emit }, complete = 'stopped') {
   const issues = [];
   if (record.status === 'stopped') return { record, issues };
-  record.status = 'stopping';
-  await store.save(record);
+  await move(store, record, 'stopping', emit);
   if (record.managed) {
     try { await store.removeIdentities(record.id); }
     catch { issues.push(issue('REMOVE_FAILED')); }
@@ -312,8 +349,7 @@ async function reconcile(store, record, { engine, processes }, complete = 'stopp
     if (pending) issues.push(issue('BUILD_RESTORE_PENDING', { backup }));
     else await rm(work, { recursive: true, force: true });
   }
-  record.status = issues.length ? 'stopping' : complete;
-  await store.save(record);
+  await move(store, record, issues.length ? 'stopping' : complete, emit, issues[0]?.code);
   return { record, issues };
 }
 
@@ -390,7 +426,7 @@ export async function collectRuns({ store: path, tree: input, apply = false, clo
   const tree = await scopedTree(input);
   const store = await openRunStore(path, { roots: [tree] });
   const report = { version: runVersion, apply, candidates: [], results: [] };
-  const runtime = { engine, processes, workPath: store.workPath };
+  const runtime = { engine, processes, clock, workPath: store.workPath };
   for (const id of await store.ids()) {
     try {
       if ((await store.read(id)).tree !== tree) continue;

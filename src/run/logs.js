@@ -5,6 +5,10 @@ import { openRunStore, runVersion, scopedTree } from './store.js';
 
 const limit = 128 * 1024;
 const truncation = Buffer.from('\n[log limit reached]\n');
+const eventLimit = 256 * 1024;
+// Room kept for the closing line that says the event log was cut short.
+const eventReserve = 256;
+const eventEnd = '"type":"truncated"}\n';
 
 export function openRunLog(path) {
   const fd = openSync(path, 'wx', 0o600);
@@ -27,6 +31,51 @@ export function openRunLog(path) {
       }
     },
     close: () => closeSync(fd),
+  };
+}
+
+// One JSON line per event. With create false this continues a run's existing private file and returns
+// null when there is none to continue.
+export function openEventLog(path, create = true) {
+  let fd;
+  let written = 0;
+  try {
+    fd = openSync(path, create ? 'wx' : constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_RDWR, 0o600);
+    if (create) fchmodSync(fd, 0o600);
+    else {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.uid !== process.getuid() || info.nlink !== 1 || (info.mode & 0o777) !== 0o600) {
+        throw new RunError('RUN_LOG_INVALID', 'The run event log is not a private regular file.');
+      }
+      const tail = Buffer.alloc(Math.min(info.size, eventEnd.length));
+      readSync(fd, tail, 0, tail.length, info.size - tail.length);
+      written = tail.toString() === eventEnd ? eventLimit : info.size;
+    }
+  } catch (error) {
+    if (fd !== undefined) closeSync(fd);
+    if (create) throw error;
+    return null;
+  }
+  return {
+    append(event) {
+      if (fd === undefined || written >= eventLimit) return;
+      try {
+        let line = JSON.stringify(event) + '\n';
+        if (written + Buffer.byteLength(line) > eventLimit - eventReserve) {
+          const { at, run, generation } = event;
+          line = JSON.stringify({ at, run, generation, type: 'truncated' }) + '\n';
+          written = eventLimit;
+        }
+        written += writeSync(fd, line);
+      } catch {
+        // An event that cannot be written must not interrupt the run or its cleanup.
+        written = eventLimit;
+      }
+    },
+    close() {
+      if (fd !== undefined) closeSync(fd);
+      fd = undefined;
+    },
   };
 }
 

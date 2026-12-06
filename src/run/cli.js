@@ -18,7 +18,7 @@ const absent = (path) => lstat(path).then(() => false, (error) => {
 // The default run store appears with the first `up`. A store the caller names must exist.
 async function beforeFirstRun(command, values) {
   if (!values.all) await scopedTree(values.tree);
-  if (command === 'ls') return { version: runVersion, runs: [] };
+  if (command === 'ls') return { version: runVersion, runs: [], pending: [] };
   if (command === 'gc') return { version: runVersion, apply: Boolean(values.apply), candidates: [], results: [] };
   throw new DiscoveryError('RUN_NOT_FOUND', 'No run has been recorded yet.');
 }

@@ -223,7 +223,9 @@ sbx gc --apply --tree "$checkout"
 If several runs match, use `ls` to find the opaque run ID and supply it to
 `check` or `down`. An explicit ID also selects retained journal records.
 `ls --all` lists the selected store. Status becomes `unknown` when the latest
-readiness evidence expires. Logs capture bounded native output and recent
+readiness evidence expires. The `pending` field of `ls` lists the IDs of runs
+whose cleanup did not finish. They stay `stopping` until `down` or `gc --apply`
+completes it. Logs capture bounded native output and recent
 container output when the engine logging driver supports reading it.
 `down` and `gc` read the journal directly, so they also work after an overlay
 edit or grant revocation. Use the recorded canonical tree path if the tree has
@@ -236,6 +238,23 @@ Docker IDs. Docker uses `Name` as the local volume key. The supervisor allocates
 an opaque key and verifies the returned key, creation time and ownership labels
 before removal. Docker exposes inspection and deletion as separate operations.
 [Docker Engine API](https://docs.docker.com/reference/api/engine/version/v1.48/)
+
+Each run from `up` also writes `<run-store>/<run-id>.events.jsonl` beside its
+log. The file is private to your account and holds one JSON event per line.
+Every event has `at`, `run`, `generation` and `type`. The types are:
+
+- `status`: a state change, with `from`, `to`, `reason` and `step`.
+- `probe`: a readiness result, with `step`, `outcome` and `code`.
+- `build`: a build batch `start` or `finish`, with `builds`, `outcome` and `code`.
+- `job`: a job `start` or `finish`, with `job`, `status`, `exitCode` and `code`.
+- `seed`: the same for a seed job, with a count of `tables` for each outcome.
+- `check`: a check batch, with each check's `id`, `status` and `code`.
+
+Events carry IDs, states and codes. They never carry environment values,
+arguments, URLs, passwords or response bodies. The file stops at 256 KiB and
+then ends with one `truncated` line. Like the log, it is kept with the journal
+after cleanup. A run changes state only along one table of allowed moves. A
+`stopped` run never changes again, and a `failed` run can only be cleaned up.
 
 For container workloads, pass the local Docker Unix socket to `up` and cleanup.
 The runtime uses preloaded Linux images, a run-owned bridge, named volumes and

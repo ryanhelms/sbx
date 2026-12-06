@@ -49,7 +49,8 @@ export async function listRuns({ store: path, tree: input, clock = Date.now, all
     if (all || record.tree === tree) runs.push(publicRun(record, clock()));
   }
   runs.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
-  return { version: runVersion, runs };
+  // A run whose cleanup could not finish stays stopping until down or gc completes it.
+  return { version: runVersion, runs, pending: runs.filter(({ status }) => status === 'stopping').map(({ id }) => id) };
 }
 
 export function runWorkloads(options, authority, runtime) {
@@ -222,8 +223,10 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
 
   async function runJob(workload, current, settings = {}) {
     const job = jobs.get(workload.id);
+    const event = job?.seed ? 'seed' : 'job';
     let result;
     let failure;
+    run.emit(event, { job: workload.id, phase: 'start' });
     if (job?.seed) {
       const report = { seed: options.seed ?? job.seed.seed, tables: [] };
       seeds.set(workload.id, report);
@@ -266,6 +269,10 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       status: !code ? 'succeeded' : job?.onFailure === 'warn' ? 'warned' : 'failed',
       exitCode: result?.code, at: clock(), ...(code && { reason: code }),
     });
+    // A seed event counts tables by outcome. Names and rows stay in the run summary.
+    run.emit(event, { job: workload.id, phase: 'finish', status: jobStates.get(workload.id).status, exitCode: result?.code, code,
+      ...(job?.seed && { tables: Object.fromEntries([...Map.groupBy(seeds.get(workload.id).tables, ({ status }) => status)]
+        .map(([status, tables]) => [status, tables.length])) }) });
     if (code && job?.onFailure !== 'warn') throw failure ?? problem(code, workload.id, result?.code);
     return !code;
   }
@@ -358,12 +365,16 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
           fixtures.set(workload.id, await loadFixture(current.exports, workload, signal,
             AbortSignal.any([signal, AbortSignal.timeout(timeout(workload.probe?.timeoutMs, 5_000))])));
         }
+        if (current.readyAt === undefined) run.emit('probe', { step: workload.id, outcome: 'ready' });
         current.readyAt = clock();
         return;
       } catch (error) {
         // Exit 98 requests a fresh port only before an endpoint has been verified.
         if (!current.triedPorts?.size || current.triedPorts.size >= 3 || current.readyAt !== undefined ||
-            error.code !== 'WORKLOAD_EXITED' || error.exitCode !== 98) throw error;
+            error.code !== 'WORKLOAD_EXITED' || error.exitCode !== 98) {
+          if (!signal.aborted) run.emit('probe', { step: workload.id, outcome: 'failed', code: error.code });
+          throw error;
+        }
         await retire(current.child);
         if (current.exports) await rm(current.exports.directory, { recursive: true, force: true });
         await startNative(workload, current);
@@ -514,6 +525,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       checks.push({ id: check.id, kind: check.argv ? 'argv' : 'http', status: result.code ? 'failed' : 'passed',
         ...result, ...(result.code && { location: check.location }) });
     }
+    run.emit('check', { checks: checks.map(({ id, status, code }) => ({ id, status, code })) });
     return checks;
   }
 
@@ -580,6 +592,8 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
   async function buildBatch(ids, known, initial) {
     if (!ids.size) return;
     const selected = buildSelection(ids);
+    const built = selected.map(({ id }) => id);
+    run.emit('build', { phase: 'start', builds: built, initial });
     if (!initial) await publish('degraded', 'BUILD_PENDING');
     try {
       await withBuildLock(root, async () => {
@@ -608,6 +622,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
               if (!initial) for (const id of build.consumers) pendingRestarts.add(id);
             }
             buildFailure = undefined;
+            run.emit('build', { phase: 'finish', builds: built, outcome: 'succeeded', buildGeneration });
             return;
           }
           if (!success) throw new RunError('BUILD_FAILED', 'A build completed unsuccessfully.');
@@ -617,6 +632,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       });
     } catch (error) {
       buildFailure = error;
+      run.emit('build', { phase: 'finish', builds: built, outcome: signal.aborted ? 'cancelled' : 'failed', code: error.code });
       if (initial && error.code !== 'BUILD_FAILED') throw error;
       for (const { id } of selected) {
         failedBuilds.add(id);
@@ -707,6 +723,7 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
       revision: plan.inventory.tree.git?.revision ?? null, ...lastSummary,
     });
     await captureContainerLogs();
+    let probed = '';
     while (!signal.aborted) {
       await delay(pollMs, undefined, { signal });
       try {
@@ -716,6 +733,11 @@ async function execute({ plan, executables, run, prepared, log }, options, autho
         reloadFailure = error;
       }
       const evidence = await health();
+      const observed = evidence ? evidence.code + ' ' + evidence.step : '';
+      if (observed !== probed && !signal.aborted) {
+        probed = observed;
+        run.emit('probe', { step: evidence?.step, outcome: evidence ? 'failed' : 'ready', code: evidence?.code });
+      }
       const buildReason = buildFailure?.code === 'BUILD_RESTORE_PENDING' ? buildFailure.code : buildFailure && 'BUILD_FAILED';
       const reason = buildReason ?? reloadFailure?.code ?? evidence?.code;
       await publish(reason === 'RESOURCE_UNKNOWN' || reason === ownershipCode && evidence?.unavailable
