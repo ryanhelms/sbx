@@ -93,6 +93,13 @@
           "pattern": "^[^\\u0000-\\u001f]+$",
           "description": "A build context or Dockerfile, as written."
         },
+        "workdir": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "The working directory inside an image, as a Dockerfile sets it."
+        },
         "command": {
           "type": "string",
           "minLength": 1,
@@ -179,6 +186,7 @@
         "version": { "$ref": "#/definitions/fields/properties/version" },
         "image": { "$ref": "#/definitions/fields/properties/image" },
         "build": { "$ref": "#/definitions/fields/properties/build" },
+        "workdir": { "$ref": "#/definitions/fields/properties/workdir" },
         "command": { "$ref": "#/definitions/fields/properties/command" },
         "manager": { "$ref": "#/definitions/fields/properties/manager" }
       },
@@ -226,6 +234,7 @@
         "version": { "$ref": "#/definitions/fields/properties/version" },
         "image": { "$ref": "#/definitions/fields/properties/image" },
         "build": { "$ref": "#/definitions/fields/properties/build" },
+        "workdir": { "$ref": "#/definitions/fields/properties/workdir" },
         "command": { "$ref": "#/definitions/fields/properties/command" },
         "manager": { "$ref": "#/definitions/fields/properties/manager" },
         "review": { "const": true, "description": "Set on inferred and suggested facts. A person must accept them." },
@@ -248,6 +257,7 @@
               "version",
               "image",
               "build",
+              "workdir",
               "command",
               "manager"
             ]
@@ -298,6 +308,7 @@
         "version": { "$ref": "#/definitions/fields/properties/version" },
         "image": { "$ref": "#/definitions/fields/properties/image" },
         "build": { "$ref": "#/definitions/fields/properties/build" },
+        "workdir": { "$ref": "#/definitions/fields/properties/workdir" },
         "command": { "$ref": "#/definitions/fields/properties/command" },
         "manager": { "$ref": "#/definitions/fields/properties/manager" }
       }
@@ -345,6 +356,7 @@
         "version": { "$ref": "#/definitions/fields/properties/version" },
         "image": { "$ref": "#/definitions/fields/properties/image" },
         "build": { "$ref": "#/definitions/fields/properties/build" },
+        "workdir": { "$ref": "#/definitions/fields/properties/workdir" },
         "command": { "$ref": "#/definitions/fields/properties/command" },
         "manager": { "$ref": "#/definitions/fields/properties/manager" },
         "fields": {
@@ -365,6 +377,7 @@
               "version",
               "image",
               "build",
+              "workdir",
               "command",
               "manager"
             ]
@@ -392,6 +405,7 @@
               "version": { "$ref": "#/definitions/fields/properties/version" },
               "image": { "$ref": "#/definitions/fields/properties/image" },
               "build": { "$ref": "#/definitions/fields/properties/build" },
+              "workdir": { "$ref": "#/definitions/fields/properties/workdir" },
               "command": { "$ref": "#/definitions/fields/properties/command" },
               "manager": { "$ref": "#/definitions/fields/properties/manager" },
               "workloads": { "type": "array", "items": { "$ref": "#/definitions/fields/properties/workload" } },
@@ -423,6 +437,7 @@
         "maxPrefixBytes",
         "maxTotalBytes",
         "maxFacts",
+        "maxDetectorFiles",
         "maxMilliseconds",
         "hit"
       ],
@@ -433,6 +448,7 @@
         "maxPrefixBytes": { "type": "integer", "minimum": 0 },
         "maxTotalBytes": { "type": "integer", "minimum": 0 },
         "maxFacts": { "type": "integer", "minimum": 0 },
+        "maxDetectorFiles": { "type": "integer", "minimum": 0, "description": "Files one detector is given." },
         "maxMilliseconds": { "type": "integer", "minimum": 0 },
         "hit": {
           "type": "array",
@@ -442,7 +458,9 @@
             "required": ["code", "limit", "message"],
             "properties": {
               "code": { "const": "DETECT_LIMIT" },
-              "limit": { "enum": ["maxEntries", "maxDepth", "maxFileBytes", "maxTotalBytes", "maxFacts", "maxMilliseconds"] },
+              "limit": {
+                "enum": ["maxEntries", "maxDepth", "maxFileBytes", "maxTotalBytes", "maxFacts", "maxDetectorFiles", "maxMilliseconds"]
+              },
               "message": { "type": "string" },
               "file": { "$ref": "#/definitions/fields/properties/path" }
             }

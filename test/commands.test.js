@@ -40,7 +40,7 @@ const help = `Usage:
   sbx providers test [<instance>] [--tree <directory>] [--profile <name>] [--docker-socket <path>]
   sbx config explain [<setting>] [--tree <directory>] [--profile <name>] [--docker-socket <path>]
   sbx config render [--tree <directory>] [--config <file>]
-  sbx detect [--tree <directory>] [--app <directory>]
+  sbx detect [--tree <directory>] [--app <directory>] [--env-templates]
   sbx plugin add <directory> [--plugin-store <directory>]
   sbx plugin ls [--plugin-store <directory>]
   sbx plugin remove <name> [--plugin-store <directory>]

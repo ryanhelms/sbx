@@ -9,7 +9,7 @@ import { commands, dispatch } from '../src/commands/index.js';
 import { fact, isFact, isReport, kinds, redact, tiers } from '../src/detect/facts.js';
 import { isIgnored, matcher, parseIgnore } from '../src/detect/ignore.js';
 import { createDetectorRegistry, defaultLimits, detect, detectors, mergeFacts } from '../src/detect/index.js';
-import { secretReason } from '../src/detect/scan.js';
+import { secretReason, templateKeys } from '../src/detect/scan.js';
 import { parseToml } from '../src/detect/text.js';
 import { readInventory } from '../src/inventory.js';
 
@@ -57,7 +57,7 @@ test('the worked example gives the facts in the design table from a repo with no
   assert.deepEqual(report.decisions, []);
   assert.deepEqual(report.warnings, []);
   assert.deepEqual(report.limits, { ...defaultLimits, hit: [] });
-  // The env template belongs to a later, opt-in detector.
+  // The env template is read only with --env-templates.
   assert.deepEqual(report.skipped, { 'env-template': 1 });
 
   // web: configured, package.json line 6.
@@ -73,6 +73,8 @@ test('the worked example gives the facts in the design table from a repo with no
     kind: 'service-need', service: 'postgres', version: '16', image: 'postgres:16', tier: 'declared',
     evidence: [at('github-actions-services', '.github/workflows/ci.yml', 14, 'image: postgres:16')],
     overridden: [
+      { tier: 'configured', detector: 'migrations', agrees: true,
+        source: { file: 'prisma/schema.prisma', line: 2, quote: 'provider = "postgresql"' } },
       { tier: 'inferred', detector: 'lockfile-hints', source: { file: 'package-lock.json', line: 15, quote: 'pg' }, agrees: true },
       { tier: 'inferred', detector: 'package-manifests', agrees: true,
         source: { file: 'package.json', line: 13, quote: '"pg" in dependencies' } },
@@ -98,9 +100,16 @@ test('the worked example gives the facts in the design table from a repo with no
     ['service-need', 'declared', { service: 'postgres', version: '16', image: 'postgres:16' }],
     ['service-need', 'declared', { service: 'redis', version: '7', image: 'redis:7' }],
     ['environment-key', 'declared', { key: 'POSTGRES_PASSWORD', workload: 'postgres' }],
+    ['migration-job', 'configured', { job: 'migrate', command: 'npx prisma migrate deploy' }],
     ['package-manager', 'inferred', { ecosystem: 'node', manager: 'npm' }],
     ['framework', 'configured', { framework: 'next' }],
     ['framework', 'configured', { framework: 'prisma' }],
+  ]);
+  // migrate: configured, from the prisma/migrations folder.
+  assert.deepEqual(pick(report, 'migration-job', { job: 'migrate' }).evidence, [at('migrations', 'prisma/migrations/0001_init/migration.sql', 1)]);
+  // Node 20: .nvmrc and the CI setup step agree, so they share one result.
+  assert.deepEqual(pick(report, 'runtime-version', { runtime: 'node' }).evidence.map(({ file, line, quote }) => [file, line, quote]), [
+    ['.github/workflows/ci.yml', 10, 'node-version: 20'], ['.nvmrc', 1, '20'], ['package.json', 1, undefined],
   ]);
   // An inferred fact is marked for review. A key is a name only.
   assert.equal(pick(report, 'package-manager', { ecosystem: 'node' }).review, true);
@@ -111,6 +120,22 @@ test('the worked example gives the facts in the design table from a repo with no
   const printed = await run('detect', '--tree', tree);
   assert.equal(printed.exitCode, 0);
   assert.deepEqual(JSON.parse(printed.stdout[0]), report);
+
+  // With --env-templates the table is complete: each key of .env.example is an inferred fact.
+  const full = await detect({ tree, envTemplates: true });
+  assert.deepEqual(full.skipped, {});
+  const key = (name, line) => ({
+    kind: 'environment-key', key: name, workload: 'web', tier: 'inferred', review: true,
+    evidence: [at('env-templates', '.env.example', line, name)], overridden: [],
+  });
+  assert.deepEqual(full.facts.filter(({ kind, tier }) => kind === 'environment-key' && tier === 'inferred'),
+    [key('DATABASE_URL', 1), key('REDIS_URL', 2), key('STRIPE_SECRET_KEY', 3)]);
+  assert.deepEqual(full.facts.filter(({ kind, tier }) => kind !== 'environment-key' || tier !== 'inferred'), report.facts);
+  assert.deepEqual([full.decisions, full.warnings], [[], []]);
+  assert.doesNotMatch(JSON.stringify(full), /invented/);
+  const opted = await run('detect', '--tree', tree, '--env-templates');
+  assert.equal(opted.exitCode, 0);
+  assert.deepEqual(JSON.parse(opted.stdout[0]), full);
 });
 
 test('a higher tier wins and keeps the lower facts, with their evidence, as overridden', () => {
@@ -520,6 +545,79 @@ test('secret, ignored and linked files are never opened, and nothing spawns or u
   assert.match(probe.stderr, /Secret tripwire touched/);
 });
 
+test('env templates are read only with --env-templates, and then only their key names', async (t) => {
+  const sandbox = await temporary(t);
+  const secret = 'template-value-tripwire-51c0de';
+  const tree = await treeOf(t, {
+    '.env.example': `# old key ${secret}\nDATABASE_URL=postgres://u:${secret}@h/db\nexport STRIPE_SECRET_KEY = "${secret}"\n\n` +
+      `PEM="-----BEGIN ${secret}\n${secret}=\nEND"\nnot a key line ${secret}\nDATABASE_URL=${secret}\nEMPTY=\r\n`,
+    'api/.env.sample': `API_KEY=${secret}\n`, 'api/.env.template': `B=${secret}\n`, 'api/.env.dist': `C=${secret}\n`,
+    'api/.env.defaults': `D=${secret}\n`,
+    '.env': `REAL=${secret}\n`, '.env.local': `LOCAL=${secret}\n`, 'api/.env.production': `PROD=${secret}\n`,
+    '.gitignore': '/ignored/\n', 'ignored/.env.example': `IGNORED=${secret}\n`,
+    // Files that matter by name only stay unopened too.
+    'next.config.js': `throw new Error("${secret}")\n`, 'prisma/migrations/0001_init/migration.sql': secret, 'prisma/seed.ts': secret,
+  });
+  await symlink(join(tree, '.env'), join(tree, 'api', '.env.example'));
+
+  // Without the flag no template is opened. The tripwire test above proves the same with a guard.
+  const off = await detect({ tree });
+  assert.deepEqual(off.skipped, { 'env-template': 5, gitignored: 1, secret: 3, symlink: 1 });
+  assert.deepEqual(off.facts.filter(({ kind }) => kind === 'environment-key'), []);
+  assert.equal(JSON.stringify(off).includes('env-templates'), false);
+
+  const on = await detect({ tree, envTemplates: true });
+  // .env.defaults is left alone, and so is every real dotenv file.
+  assert.deepEqual(on.skipped, { 'env-template': 1, gitignored: 1, secret: 3, symlink: 1 });
+  assert.deepEqual(on.facts.filter(({ kind }) => kind === 'environment-key').map(({ key, workload, tier, review, evidence, overridden }) =>
+    [key, workload, tier, review, evidence, overridden]), [
+    ['API_KEY', 'api', 'inferred', true, [at('env-templates', 'api/.env.sample', 1, 'API_KEY')], []],
+    ['B', 'api', 'inferred', true, [at('env-templates', 'api/.env.template', 1, 'B')], []],
+    ['C', 'api', 'inferred', true, [at('env-templates', 'api/.env.dist', 1, 'C')], []],
+    ['DATABASE_URL', 'web', 'inferred', true, [at('env-templates', '.env.example', 2, 'DATABASE_URL')], []],
+    ['EMPTY', 'web', 'inferred', true, [at('env-templates', '.env.example', 10, 'EMPTY')], []],
+    // A quoted value can span lines. Its other lines are not keys.
+    ['PEM', 'web', 'inferred', true, [at('env-templates', '.env.example', 5, 'PEM')], []],
+    ['STRIPE_SECRET_KEY', 'web', 'inferred', true, [at('env-templates', '.env.example', 3, 'STRIPE_SECRET_KEY')], []],
+  ]);
+  assert.deepEqual(on.warnings, [
+    { code: 'DETECT_INVALID_FILE', message: 'Expected a KEY=value line.', detector: 'env-templates', file: '.env.example', line: 8 },
+  ]);
+  assert.ok(isReport(on));
+  for (const report of [off, on]) assert.equal(JSON.stringify(report).includes('inventedTemplateSecret'), false);
+
+  // The values are dropped in the core, before a detector is called.
+  assert.equal(templateKeys(`A=${secret}\n# ${secret}\n\nexport B="x\n${secret}=y\nz"\n${secret} loose\nC='${secret}'\r\n`),
+    'A=\n\n\nB=\n\n\n?\nC=\n');
+  const seen = [];
+  const registry = createDetectorRegistry();
+  const reader = { tier: 'suggested', files: ['.env', '.env.*'], detect: ({ files }) => { seen.push(...files.map(({ path, text }) => [path, text])); return []; } };
+  registry.register({ ...reader, type: 'plain' });
+  registry.register({ ...reader, type: 'opted', templates: true });
+  await detect({ tree, envTemplates: true }, registry);
+  // Only a detector marked for templates gets one, and never a real dotenv file.
+  assert.deepEqual(seen, [
+    ['.env.example', '\nDATABASE_URL=\nSTRIPE_SECRET_KEY=\n\nPEM=\n\n\n?\nDATABASE_URL=\nEMPTY=\n'], ['api/.env.dist', 'C=\n'],
+    ['api/.env.sample', 'API_KEY=\n'], ['api/.env.template', 'B=\n'],
+  ]);
+
+  // The command line gives the same report, with real dotenv files and name-only files guarded.
+  const forbidden = ['.env', '.env.local', 'api/.env.production', 'api/.env.defaults', 'api/.env.example', 'ignored', 'next.config.js',
+    'prisma/migrations/0001_init/migration.sql', 'prisma/seed.ts'].map((path) => join(tree, path));
+  const guard = join(sandbox, 'guard.mjs');
+  await writeFile(guard, guardSource(forbidden));
+  const result = spawnSync(process.execPath, [
+    '--permission', `--allow-fs-read=${project}`, `--allow-fs-read=${tree}`, `--allow-fs-read=${guard}`, '--import', guard,
+    bin, 'detect', '--tree', tree, '--env-templates',
+  ], { cwd: tree, encoding: 'utf8', env: {}, timeout: 30_000 });
+  assert.ifError(result.error);
+  assert.equal(result.stderr, '');
+  assert.equal(result.status, 0);
+  assert.deepEqual(JSON.parse(result.stdout), on);
+  assert.equal(result.stdout.includes('inventedTemplateSecret'), false);
+  assert.deepEqual(on.facts.filter(({ kind }) => kind === 'migration-job').map(({ command }) => command), ['npx prisma migrate deploy']);
+});
+
 test('an app outside the tree is refused, and a link to a folder is not walked', async (t) => {
   const sandbox = await temporary(t);
   const tree = join(sandbox, 'tree');
@@ -626,10 +724,13 @@ test('the registry checks each detector and every fact a detector returns', asyn
   ]);
   assert.doesNotMatch(JSON.stringify(report), /invented/);
 
-  assert.deepEqual(detectors.types(), ['compose', 'dev-containers', 'github-actions-services', 'gitlab-ci-services', 'lockfile-hints',
-    'package-manifests', 'procfile']);
-  assert.deepEqual(detectors.types().map((type) => detectors.get(type).tiers), [['declared'], ['declared'], ['declared', 'configured'],
-    ['declared', 'configured'], ['inferred'], ['configured', 'inferred'], ['declared']]);
+  assert.deepEqual(detectors.types().map((type) => [type, ...detectors.get(type).tiers]), [
+    ['compose', 'declared'], ['dev-containers', 'declared'], ['dockerfile', 'declared'], ['env-templates', 'inferred'],
+    ['framework-settings', 'configured', 'inferred'], ['github-actions-services', 'declared', 'configured'],
+    ['gitlab-ci-services', 'declared', 'configured'], ['kubernetes', 'declared'], ['lockfile-hints', 'inferred'],
+    ['migrations', 'configured'], ['monorepo-tools', 'configured'], ['package-manifests', 'configured', 'inferred'],
+    ['procfile', 'declared'], ['runtime-versions', 'configured'], ['task-runners', 'suggested'],
+  ]);
 });
 
 test('facts match the schema, carry no environment values and come out the same every time', async (t) => {

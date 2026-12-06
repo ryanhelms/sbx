@@ -7,9 +7,17 @@ import { readTree } from '../tree.js';
 import { composeDetector } from './detectors/compose.js';
 import { ciDetectors } from './detectors/ci-services.js';
 import { devContainersDetector } from './detectors/dev-containers.js';
+import { dockerfileDetector } from './detectors/dockerfile.js';
+import { envTemplatesDetector } from './detectors/env-templates.js';
+import { frameworkDetector } from './detectors/framework-settings.js';
+import { kubernetesDetector } from './detectors/kubernetes.js';
 import { lockfileDetector } from './detectors/lockfile-hints.js';
+import { migrationsDetector } from './detectors/migrations.js';
+import { monorepoDetector } from './detectors/monorepo-tools.js';
 import { manifestDetector } from './detectors/package-manifests.js';
 import { procfileDetector } from './detectors/procfile.js';
+import { runtimeVersionsDetector } from './detectors/runtime-versions.js';
+import { taskRunnersDetector } from './detectors/task-runners.js';
 import { isFact, isReport, tiers } from './facts.js';
 import { imageParts, tagVersion } from './hints.js';
 import { matcher } from './ignore.js';
@@ -22,11 +30,13 @@ export { defaultLimits } from './scan.js';
 
 export const detectVersion = 1;
 
-// A detector is `{ type, tiers, files, detect({ files, app, serviceOf, warn }) }`. `files` lists the
-// patterns it wants, in gitignore syntax. The core does every read and hands the detector only the
+// A detector is `{ type, tiers, files, detect({ files, present, app, serviceOf, warn }) }`. `files` lists
+// the patterns it wants, in gitignore syntax. The core does every read and hands the detector only the
 // text of matching files, so a detector never touches the filesystem, a process or the network.
 // `scope: 'app'` marks files that belong to one app of a monorepo. `prefix: true` asks for the start
-// of a large file instead of skipping it.
+// of a large file instead of skipping it. `present` lists patterns whose paths are enough: those files
+// are named to the detector and never opened. `templates: true` marks the one detector that may be
+// given an env template, and then only its key names.
 export function createDetectorRegistry() {
   const registry = createRegistry('detector', ['detect']);
   return {
@@ -43,7 +53,11 @@ export function createDetectorRegistry() {
 }
 
 export const detectors = createDetectorRegistry();
-const builtin = [composeDetector, devContainersDetector, ...ciDetectors, manifestDetector, lockfileDetector, procfileDetector];
+const builtin = [
+  composeDetector, devContainersDetector, ...ciDetectors, manifestDetector, lockfileDetector, procfileDetector, dockerfileDetector,
+  kubernetesDetector, runtimeVersionsDetector, monorepoDetector, frameworkDetector, migrationsDetector, envTemplatesDetector,
+  taskRunnersDetector,
+];
 for (const detector of builtin) detectors.register(detector);
 
 async function services(root, warn) {
@@ -91,38 +105,58 @@ function appDecision(facts) {
  * Reads facts from the files in a tree and merges them by tier. Nothing is written or run.
  * A report with open decisions or reached limits is still a complete, valid report.
  */
-export async function detect({ tree = process.cwd(), app, limits: overrides } = {}, registry = detectors) {
+export async function detect({ tree = process.cwd(), app, envTemplates = false, limits: overrides } = {}, registry = detectors) {
   const workspace = await readTree(tree);
   const selected = await appPath(workspace.root, app);
   const limits = { ...defaultLimits, ...overrides };
-  const scan = await scanTree(workspace.root, limits);
+  const scan = await scanTree(workspace.root, limits, { envTemplates: envTemplates === true });
   const warnings = [];
   const facts = [];
   const serviceOf = await services(workspace.root, ({ code, message, file, line }) =>
     warnings.push({ code, message, ...(file ? { file, line: line ?? 1 } : {}) }));
 
+  const others = new Set();
   for (const type of registry.types()) {
     const detector = registry.get(type);
     const warn = ({ code, message, file, line }) =>
       warnings.push({ code, message, detector: type, ...(file ? { file, line: line ?? 1 } : {}) });
     const wants = matcher(detector.files);
+    const names = matcher(detector.present ?? []);
     const files = [];
-    for (const path of scan.files.filter(wants)) {
+    const present = [];
+    let matched = 0;
+    for (const path of scan.files) {
+      const read = wants(path);
+      if ((!read && !names(path)) || (scan.isTemplate(path) && detector.templates !== true)) continue;
       // With one app selected, the other apps' own files say nothing about this run.
-      if (detector.scope === 'app' && selected && !['.', selected].includes(dirname(path))) scan.skip('other-app');
-      else files.push(await scan.read(path, detector.prefix));
+      const other = detector.scope === 'app' && selected && !['.', selected].includes(dirname(path));
+      if (!read) {
+        if (!other) present.push(path);
+      } else if (other) {
+        // Counted once, however many detectors wanted the file.
+        if (!others.has(path)) scan.skip('other-app');
+        others.add(path);
+      }
+      else if ((matched += 1) > limits.maxDetectorFiles) {
+        // One kind of file can fill a repo, such as thousands of manifests. Each detector gets a share.
+        scan.skip('detector-limit');
+        scan.reach('maxDetectorFiles', `A detector matched more than ${limits.maxDetectorFiles} files. The rest were not read.`);
+        if (matched === limits.maxDetectorFiles + 1) {
+          warn({ code: 'DETECT_LIMIT', message: 'More files matched than one detector is given.' });
+        }
+      } else files.push(await scan.read(path, detector.prefix));
     }
     const handed = files.filter(Boolean);
-    if (!handed.length) continue;
+    if (!handed.length && !present.length) continue;
     let found;
     try {
-      found = await detector.detect({ files: handed, app: selected, serviceOf, warn });
+      found = await detector.detect({ files: handed, present, app: selected, serviceOf, warn });
     } catch (error) {
       // A detector's failure costs its own facts only. Its message may quote a file, so it is not shown.
       warn({ code: 'DETECTOR_FAILED', message: 'The detector failed and gave no facts.' });
       continue;
     }
-    const known = new Set(handed.map(({ path }) => path));
+    const known = new Set([...handed.map(({ path }) => path), ...present]);
     const only = detector.tiers.length === 1 ? detector.tiers[0] : undefined;
     const complete = (Array.isArray(found) ? found : [null]).map((item) => ({ ...item, tier: item?.tier ?? only, detector: type }));
     // A fact must match the schema, use a tier its detector declared and cite a file it was given.

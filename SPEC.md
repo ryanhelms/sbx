@@ -20,13 +20,28 @@ Use the runtime files in a chosen directory to start a separate development inst
 
 `detect` reads facts from the files a repo already holds. It runs only when asked, writes nothing and runs no repo code. The other commands don't use it yet.
 
-- A detector is `{ type, tiers, files, detect({ files }) }`. `files` lists the patterns it wants. The core walks the tree once, does every read and hands a detector only the text of matching files. A detector never touches the filesystem, a process or the network.
+- A detector is `{ type, tiers, files, detect({ files, present }) }`. `files` lists the patterns it wants. The core walks the tree once, does every read and hands a detector only the text of matching files. `present` lists patterns for files that matter by name only. The core names them and never opens them. A detector never touches the filesystem, a process or the network.
 - A fact has a `kind`, the fields that name its subject, the fields it claims, a `tier`, the `detector` and a `source` with `file`, `line` and an optional short `quote`. Environment facts hold key names only. Check every fact against `schema/facts-v1alpha1.json`, the tiers its detector declared and the files it was given. Leave out a fact that fails and report a warning.
 - The tiers are `declared`, `configured`, `inferred` and `suggested`, highest first. Merge facts with the same kind and subject. The highest tier wins and lower facts stay as `overridden` with their evidence. Agreeing facts in the winning tier share one result with all evidence. Disagreeing facts in the winning tier become a `DETECT_CONFLICT` decision that lists the candidates. Never pick one. Mark `inferred` and `suggested` results for review. Keep the output order fixed.
 - The first detectors are `compose` (declared, through the Compose reader), `dev-containers` (declared), `github-actions-services` and `gitlab-ci-services` (declared services, configured runtime versions), `package-manifests` (configured, with inferred service needs from client libraries), `lockfile-hints` (inferred) and `procfile` (declared). Name a service after its recipe when one matches the image.
-- Never open `.git`, dependency and build folders, secret-looking files, env templates, anything a `.gitignore` hides, or a symbolic link. Support a documented subset of gitignore syntax. A broken file is a located warning and never a failure.
-- Bound the scan: 20,000 entries, depth 16, 512 KiB per file, a 256 KiB prefix of a lockfile, 8 MiB in total, 2,000 facts and 10 seconds. Report a reached limit as `DETECT_LIMIT` under `limits.hit`.
-- In a monorepo, several app folders are a `DETECT_CONFLICT` decision of kind `app`. `--app <directory>` selects one.
+- The later detectors are:
+
+  | Detector | Tier | Reads |
+  | --- | --- | --- |
+  | `dockerfile` | declared | The last stage: base image, `EXPOSE`, `ENTRYPOINT` and `CMD`, an HTTP `HEALTHCHECK` path, `ENV` key names, `WORKDIR`. `ARG` defaults only. |
+  | `kubernetes` | declared | Plain manifests in the usual folders: Deployments, StatefulSets, DaemonSets and Services. Skip a file with `{{`. Never use Secret data or an `env` value. |
+  | `runtime-versions` | configured | `.nvmrc`, `.node-version`, `.python-version`, `.ruby-version`, `.go-version`, `.java-version`, `.tool-versions`, `mise.toml`, `rust-toolchain`, the `go.mod` `toolchain` line. |
+  | `monorepo-tools` | configured | Workspace files of pnpm, npm, Lerna, Nx, Go and Cargo. Each member folder is a workload with a `path`. |
+  | `framework-settings` | configured, inferred | Next, Nuxt, Vite, Angular, Django, Rails, Spring and ASP.NET config. A stated port is configured. A default port, command or health path is inferred. Never evaluate a script config. |
+  | `migrations` | configured | Prisma, Knex, Sequelize, TypeORM, Drizzle, Alembic, Django, Rails, Flyway, Liquibase, golang-migrate and plain SQL folders. Migration and seed jobs, and the kind of database. |
+  | `env-templates` | inferred | `.env.example`, `.env.sample`, `.env.template` and `.env.dist`, only with `--env-templates`. Key names only. |
+  | `task-runners` | suggested | Task names in `Makefile`, `justfile`, `Taskfile.yml`, `package.json`, `composer.json`, `tox.ini`, `noxfile.py` and `Rakefile`. |
+
+- Read a connection URL only up to its scheme. Report commands and never run them.
+- `--env-templates` opts in to env templates. The core keeps the key of each line and drops the value, comments and other lines before a detector is called. Only a detector marked for templates is given one. Never read a real dotenv file under any flag.
+- Never open `.git`, dependency and build folders, secret-looking files, env templates without `--env-templates`, anything a `.gitignore` hides, or a symbolic link. Support a documented subset of gitignore syntax. A broken file is a located warning and never a failure.
+- Bound the scan: 20,000 entries, depth 16, 512 KiB per file, a 256 KiB prefix of a lockfile, 8 MiB in total, 2,000 facts, 500 files for one detector and 10 seconds. Report a reached limit as `DETECT_LIMIT` under `limits.hit`.
+- In a monorepo, several app folders are a `DETECT_CONFLICT` decision of kind `app`. Workspace members count as app folders. `--app <directory>` selects one.
 - Print `{ version, tree, facts, decisions, warnings, skipped, limits }`. Exit 0 for a complete report, 1 for an open decision or a reached limit, and 2 for invalid input.
 
 ## The alpha schema

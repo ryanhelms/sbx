@@ -85,7 +85,7 @@ creates `sandbox.yaml` without overwriting an existing file.
 
 ## Detecting facts from repo files
 
-`sbx detect [--tree <directory>] [--app <directory>]` reads the files a repo
+`sbx detect [--tree <directory>] [--app <directory>] [--env-templates]` reads the files a repo
 already holds and prints what they say about running it. It writes nothing and
 runs nothing. Detection happens only when you ask for it. `inventory`, `plan`
 and the other commands work as before.
@@ -113,7 +113,7 @@ Every fact has one of four trust tiers, highest first:
 | `declared` | The file says how to run the app. |
 | `configured` | Build or framework settings show commands, versions or tools. |
 | `inferred` | A dependency suggests a backing service. |
-| `suggested` | Prose or a guess. No built-in detector uses this tier yet. |
+| `suggested` | Prose or a guess, such as the name of a task. |
 
 | Detector | Tier | Files | Facts |
 | --- | --- | --- | --- |
@@ -124,12 +124,25 @@ Every fact has one of four trust tiers, highest first:
 | `package-manifests` | configured, inferred | `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Gemfile`, `Cargo.toml` | Configured: `dev` or `start`, `test` and `build` scripts as `npm run <name>` commands, `engines.node`, `packageManager`, runtime versions and frameworks. Inferred: a client library such as `pg`, `mysql2` or `ioredis` as a service need. |
 | `lockfile-hints` | inferred | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `Gemfile.lock`, `go.sum`, `Cargo.lock` | The package manager, and client libraries as service needs. |
 | `procfile` | declared | `Procfile`, `Procfile.dev` | One workload and start command per process type. `web` also gets a port read from `PORT`. |
+| `dockerfile` | declared | `Dockerfile`, `Dockerfile.*`, `*.dockerfile` | From the last stage: the runtime version of the base image, or a service need when the base is a service image, `EXPOSE` ports, `ENTRYPOINT` and `CMD` as the start command, the path of an HTTP `HEALTHCHECK`, `ENV` key names and `WORKDIR`. An `ARG` default fills in `$NAME`. `Dockerfile.worker` describes a workload named `worker`. |
+| `kubernetes` | declared | YAML with `apiVersion` and `kind` under `k8s/`, `kubernetes/`, `kube/`, `deploy/`, `deployment/`, `deployments/`, `manifests/` and `charts/*/templates/` | Each Deployment, StatefulSet and DaemonSet as a workload with its image, container ports, `env` names, command and the path of an HTTP probe. Service ports go to the workload the selector picks. A file with `{{` is a Helm template and is skipped. Secret and ConfigMap data, `value`, `valueFrom` and `envFrom` are never used. Kustomize and Helm are not rendered. |
+| `runtime-versions` | configured | `.nvmrc`, `.node-version`, `.python-version`, `.ruby-version`, `.go-version`, `.java-version`, `.tool-versions`, `mise.toml`, `.mise.toml`, `rust-toolchain`, `rust-toolchain.toml`, `go.mod` | The runtime version. An alias such as `lts/iron` gives the runtime without a version. The `toolchain` line of `go.mod` counts only when there is no `go` line. |
+| `monorepo-tools` | configured | At the root: `pnpm-workspace.yaml`, `package.json` `workspaces`, `lerna.json`, `turbo.json`, `nx.json`, `go.work` and a Cargo `[workspace]`. Anywhere: Nx `project.json`. | Each member folder that exists as a workload with its `path`. Nx counts only a project of type `application`. `turbo.json`, `nx.json` and `lerna.json` also name the tool as a framework. |
+| `framework-settings` | configured, inferred | `next.config.*`, `nuxt.config.*`, `vite.config.*`, `angular.json`, `manage.py`, `config/application.rb`, `src/main/resources/application.properties`, `.yml` and `.yaml`, `Program.cs`, `Properties/launchSettings.json` | Configured: the framework, a port the file states (Angular `serve`, Spring `server.port`, ASP.NET URLs), Spring's kind of database and services, and `launchSettings.json` key names. Inferred: the framework's default port, start command and health path. The script configs of Next, Nuxt and Vite are never opened. Their name is enough. |
+| `migrations` | configured | Prisma, Knex, Sequelize, TypeORM, Drizzle, Alembic, Django, Rails, Flyway, Liquibase and golang-migrate files, and `*.sql` in `migrations/` or `seeds/` | A `migration-job` or `seed-job` with the tool's usual command, such as `npx prisma migrate deploy`. Plain SQL files give a job without a command. The kind of database comes from `prisma/schema.prisma`, `ormconfig.json`, `drizzle.config.*`, `alembic.ini`, `config/database.yml`, `flyway.conf` and `liquibase.properties`. Migration and seed files are never opened. |
+| `env-templates` | inferred | `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, only with `--env-templates` | The key names. See below. |
+| `task-runners` | suggested | `Makefile`, `justfile`, `Taskfile.yml`, `package.json` and `composer.json` scripts, `tox.ini`, `noxfile.py`, `Rakefile` | A task named like `dev`, `test`, `build`, `setup`, `migrate` or `seed` as a command, such as `make dev`. Only the name is read. In `package.json` it covers the scripts that `package-manifests` leaves out. |
 
 An image is named after its recipe, so `postgres:16` in CI and `pg` in a
 lockfile describe the same `postgres` service. An image without a recipe is
 named after the image itself. The app described by the root folder is the
 workload `web`. An image or version written as an expression, such as a CI
 matrix value, is left out.
+
+A job is named `migrate` or `seed` for the root app and `<folder>-migrate` for
+another folder. A connection URL is read only up to its scheme, so
+`jdbc:postgresql://...` gives `postgres` and nothing else. Commands are facts to
+show you. `detect` never runs one.
 
 ### Merge rules
 
@@ -147,14 +160,26 @@ matrix value, is left out.
 In a monorepo, several folders can each hold an app. That is also a
 `DETECT_CONFLICT` decision, of kind `app`. `--app <directory>` selects one.
 Its workload is then `web`, and the manifests, lockfiles and Procfiles of the
-other app folders are left out. Files at the root still count.
+other app folders are left out. Files at the root still count. A workspace file,
+such as `pnpm-workspace.yaml`, adds its member folders to the same decision.
+
+### Env templates
+
+An env template is read only when you pass `--env-templates`. The core then
+keeps the key name of each line and drops the rest before any detector sees it.
+A value, a comment or a line that is not `KEY=value` is never stored, logged or
+quoted. The evidence quote is the key. Each key is an `inferred` fact that a
+person reviews. `.env`, `.env.local` and every other real dotenv file are never
+read, with or without the flag.
 
 ### What detection reads and skips
 
 The core walks the tree once and does every read. A detector gets only the text
 of the files that match its patterns. It never touches the filesystem, starts a
 process or uses the network. No repo code runs: no package script, no
-`require`, no templating tool.
+`require`, no templating tool. Some files matter by name only, such as
+`next.config.js` or a migration. A detector is told they exist and they are
+never opened.
 
 Detection skips these and never opens them:
 
@@ -165,8 +190,7 @@ Detection skips these and never opens them:
   `.pypirc`, `.pgpass`, `credentials*`, `secret*`, `*.tfvars`, `*.tfstate`,
   `kubeconfig`, and the folders `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and
   `secrets`.
-- Env templates such as `.env.example`. A later, opt-in detector will read their
-  key names.
+- Env templates such as `.env.example`, unless you pass `--env-templates`.
 - Anything a `.gitignore` in the tree hides.
 - Every symbolic link, wherever it points.
 
@@ -185,11 +209,12 @@ are tracked.
 | `maxPrefixBytes`, the part of a lockfile that is read | 256 KiB |
 | `maxTotalBytes`, all reads together | 8 MiB |
 | `maxFacts` | 2,000 |
+| `maxDetectorFiles`, files one detector is given | 500 |
 | `maxMilliseconds` | 10,000 |
 
 A reached limit is listed under `limits.hit` with the code `DETECT_LIMIT`. A
-file over `maxFileBytes` or a folder below `maxDepth` is left out and the scan
-goes on. The other limits stop the scan. A `.gitignore` over 64 KiB also stops
+file over `maxFileBytes`, a folder below `maxDepth` or a file past
+`maxDetectorFiles` is left out and the scan goes on. The other limits stop the scan. A `.gitignore` over 64 KiB also stops
 it, because its rules decide what is safe to open.
 
 ### Output
@@ -215,8 +240,8 @@ it, because its rules decide what is safe to open.
 ```
 
 `skipped` counts entries by reason: `folder`, `secret`, `env-template`,
-`gitignored`, `symlink`, `depth`, `too-large`, `other-app`, `special` and
-`unreadable`. A file a detector can't parse becomes a warning with its file and
+`gitignored`, `symlink`, `depth`, `too-large`, `detector-limit`, `other-app`,
+`special` and `unreadable`. A file a detector can't parse becomes a warning with its file and
 line, and the other files still count. A warning can name a field and never
 quotes a value. The
 report format is published at [`schema/facts-v1alpha1.json`](schema/facts-v1alpha1.json),
@@ -229,9 +254,13 @@ invalid input, such as an `--app` outside the tree.
 For the [worked fixture](test/fixtures/detect/worked), a Next.js and Prisma app
 with CI service containers and no Compose file, the facts are: the `web`
 workload with `npm run dev` from `package.json` line 6, `postgres` 16 from
-`ci.yml` line 14 with `pg` as agreeing evidence, `redis` 7 from `ci.yml` line 20
-with `ioredis` as agreeing evidence, Node 20, the frameworks `next` and
-`prisma`, and npm as the package manager.
+`ci.yml` line 14 with Prisma and `pg` as agreeing evidence, `redis` 7 from
+`ci.yml` line 20 with `ioredis` as agreeing evidence, the `migrate` job
+`npx prisma migrate deploy` from `prisma/migrations`, Node 20 from `.nvmrc` and
+the CI setup step, the frameworks `next` and `prisma`, and npm as the package
+manager. With `--env-templates` and a `.env.example`, each of its keys, such as
+`DATABASE_URL`, `REDIS_URL` and `STRIPE_SECRET_KEY`, is an inferred
+`environment-key` fact for `web`.
 
 ## The default Compose plan
 
