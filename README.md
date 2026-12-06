@@ -63,8 +63,10 @@ includes inactive and excluded workloads.
 
 `doctor --tree <directory>` compiles the selected profile and reports its Node,
 native platform and local engine prerequisites. Pass `--docker-socket <path>` to
-check an explicitly selected engine for a container profile. If the engine can't do
+check an explicitly selected engine for a container profile, or bind one in
+settings (see [Choosing providers](#choosing-providers)). If the engine can't do
 something the plan needs, the result lists each gap under `PROVIDER_CAPABILITY`.
+`validate` fails with the same code when the bound provider type can't run the plan.
 
 `validate` and `plan --explain` return versioned JSON with source locations,
 workload dispositions, environment decisions, dependencies, replaced fields,
@@ -140,6 +142,110 @@ missing values, then bind, generate, or drop each effective row. Inline Compose
 environment entries take precedence. Use `{replace: true}` to discard the
 file’s contributions and supply any sandbox-only bindings through `addEnv`.
 The compiler does not open these files, dotenv files, or shell environments.
+
+## Choosing providers
+
+A provider is an outside tool that sbx uses, such as Docker. Settings files pick
+which provider fills each port. With no settings files, containers use `docker`
+and processes use `native`, and Docker needs `--docker-socket` as before.
+
+There are three settings files. All use `apiVersion: sbx.config/v1alpha1` and the
+[config schema](schema/config-v1alpha1.json).
+
+| File | Owner | May hold |
+| --- | --- | --- |
+| `~/.config/sbx/config.yaml` (or `$XDG_CONFIG_HOME/sbx/config.yaml`) | Your machine | `providers`, `defaults`, `bindings`, `profiles` |
+| `.sbx/config.yaml` in the tree | The repo, checked in | `bindings`, `profiles`, `supports` |
+| `~/.config/sbx/trees/<hash>.yaml` | Your machine, for one checkout | `providers`, `bindings`, `profiles` |
+
+The private file for a checkout lives beside the machine file, outside every
+checkout. `<hash>` is the SHA-256 of the tree root's real path, in hex.
+`sbx providers ls` and `sbx config explain` print the exact path under `files`.
+No file inside a checkout can define an instance or a location. In the tree sbx
+reads only `.sbx/config.yaml`. It ignores `.sbx/config.local.yaml` and any other
+settings-like file.
+
+Your machine defines the engines:
+
+```yaml
+# ~/.config/sbx/config.yaml
+apiVersion: sbx.config/v1alpha1
+providers:
+  docker-local:
+    type: docker
+    socket: /var/run/docker.sock
+defaults:
+  docker: docker-local        # what `{type: docker}` means on this machine
+bindings:
+  runtime: docker-local
+```
+
+The repo asks for an engine by type, or by a name the machine defines:
+
+```yaml
+# .sbx/config.yaml
+apiVersion: sbx.config/v1alpha1
+bindings:
+  runtime: {type: docker}
+profiles:
+  alt:
+    bindings:
+      runtime: docker-alt
+supports:
+  runtime: [docker]
+```
+
+- An **instance** is one configured provider with a name, a `type` and that type's
+  options. Each type owns the schema of its options. Docker takes `socket`.
+- A **binding** says which instance fills a port. It is an instance name or
+  `{type: <type>}`. A type becomes `defaults.<type>` from the machine file. If
+  there is none, it becomes the built-in instance of that type.
+- The ports are `runtime` (the one container engine of a run) and `processes`
+  (native programs). Bindings for other ports are kept but not used yet.
+  `providers ls` lists them under `ignored`.
+- `--profile <name>` also selects `profiles.<name>.bindings` from the settings files.
+  Commands that compile a plan still need the overlay or the source to know that profile.
+
+**Precedence.** Each port is decided by the first layer that binds it:
+command-line flag (`--docker-socket`), profile, private settings for the
+checkout, shared repo settings, machine settings, built-in default. Inside the profile layer the
+files keep the same order: private, shared, machine.
+
+**The safety rule.** Only machine or private settings say where an engine is.
+A shared repo file may name an instance or a type. It may not hold `providers`,
+and no binding may carry options such as a socket, context, host or executable
+path. sbx refuses such a file with `PROVIDER_LOCATION`. A checkout can ask but
+can't grant. The shared file must be a regular file at its fixed path.
+A symbolic link is refused. `down` and `gc` read the machine file and the
+tree's private file, and nothing inside the checkout. So nothing a checkout
+holds can block or redirect cleanup.
+
+```sh
+sbx providers ls                     # ports, types, instances, and what is bound from which layer
+sbx providers test                   # probe each bound instance
+sbx providers test docker-local      # probe one instance
+sbx config explain                   # every setting, with its layer, file, line and column
+sbx config explain bindings.runtime  # which layer chose the engine
+```
+
+`providers test` opens the instance and asks for its identity. For Docker this
+is the same check `doctor` runs. It reports the capabilities and never starts or
+removes anything. It exits 1 when an instance is not ready. `config explain`
+marks a value `overridden` when a higher layer replaced it. Settings hold names
+and locations only, never secrets, so every value is shown. All three commands
+accept `--tree`, `--profile` and `--docker-socket`.
+
+| Code | Meaning |
+| --- | --- |
+| `PROVIDER_UNBOUND` | A binding names an instance that isn't defined, or a type with no default instance on this machine. |
+| `PROVIDER_UNKNOWN` | A binding or a bound instance names a type that isn't registered. |
+| `PROVIDER_CAPABILITY` | The bound provider can't fill the port, or lacks something the plan needs. |
+| `PROVIDER_LOCATION` | The shared repo file defines an instance, or a binding carries options. |
+| `SETTINGS_SCOPE` | `defaults` appears outside the machine file. |
+| `INVALID_SETTINGS`, `UNSUPPORTED_VERSION` | A file breaks the schema, or an instance's options break its type's schema. |
+| `SETTING_NOT_FOUND` | `config explain` was given a setting that doesn't exist. |
+
+Each error carries the file, line and column of the field to fix.
 
 ## Approving a checkout family
 
