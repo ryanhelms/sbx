@@ -1,0 +1,138 @@
+import childProcess from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import dgram from 'node:dgram';
+import { syncBuiltinESMExports } from 'node:module';
+import net from 'node:net';
+import tls from 'node:tls';
+import { RunError } from '../../src/run/errors.js';
+
+const mismatch = () => new RunError('OWNERSHIP_MISMATCH', 'The exact ID or the ownership marks differ.');
+const refused = (message) => new RunError('ENGINE_OPERATION', message, { refused: true });
+
+/**
+ * An in-memory container engine that keeps the runtime contract in src/run/providers.js. Tests
+ * read `objects`, `mutations`, `calls` and `executions`, and set `identity`, `offline`,
+ * `lostReply` and `beforeCreate` to stage a fault.
+ */
+export class FakeEngine {
+  type = 'fake';
+  identity = 'fake:engine-one';
+  objects = new Map();
+  mutations = [];
+  calls = [];
+  executions = [];
+  offline = false;
+  lostReply = false;
+  beforeCreate = async () => {};
+  #port = 20_000;
+
+  capabilities() {
+    return ['containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs'];
+  }
+
+  async identify() {
+    this.calls.push('identify');
+    if (this.offline) throw Object.assign(new Error('Unavailable'), { code: 'ENGINE_UNAVAILABLE' });
+    return this.identity;
+  }
+
+  async image(reference) {
+    return { id: 'sha256:' + createHash('sha256').update(reference).digest('hex'), volumes: [] };
+  }
+
+  async create(kind, { labels, options }) {
+    await this.beforeCreate();
+    if (kind === 'container' && options) {
+      // A container joins only objects named by exact ID. That rules out host networking and host paths.
+      const joined = [['network', options.network], ...(options.mounts ?? []).map(({ id }) => ['volume', id])];
+      if (joined.some(([wanted, id]) => this.objects.get(id)?.kind !== wanted)) {
+        throw refused('A container can join only a network and volumes named by exact ID.');
+      }
+    }
+    const id = randomBytes(32).toString('hex');
+    // Every object shares one display name, so only an exact ID can tell two of them apart.
+    this.objects.set(id, { kind, id, labels, name: 'identical-display-name', ...(options && { options }) });
+    this.mutations.push(['create', id]);
+    if (this.lostReply) throw new Error('Lost create reply');
+    return { id };
+  }
+
+  async inspect(kind, id) {
+    this.calls.push(['inspect', id]);
+    const item = this.objects.get(id);
+    return item?.kind === kind ? item : null;
+  }
+
+  #confirm(kind, id, expected) {
+    const live = this.objects.get(id);
+    if (live?.kind !== kind) return null;
+    if (!expected || expected.id !== id || live.stamp !== expected.stamp ||
+        !Object.entries(expected.labels ?? {}).every(([key, value]) => live.labels?.[key] === value)) throw mismatch();
+    return live;
+  }
+
+  async start(id, expected) {
+    const live = this.#confirm('container', id, expected);
+    if (!live) throw mismatch();
+    if (!live.running) {
+      // Only the target and the protocol of a request are honoured. The address is always loopback.
+      live.ports = (live.options?.ports ?? []).map(({ target, protocol }) =>
+        ({ target, protocol, host: '127.0.0.1', port: this.#port++ }));
+      Object.assign(live, { running: true, active: true });
+      this.mutations.push(['start', id]);
+    }
+    return live.ports.map((port) => ({ ...port }));
+  }
+
+  async state(id, expected) {
+    const live = this.#confirm('container', id, expected);
+    return live && { running: Boolean(live.running), exitCode: 0 };
+  }
+
+  async exec(id, expected, argv) {
+    if (!this.#confirm('container', id, expected)?.running) throw mismatch();
+    this.executions.push([id, argv]);
+    const [command, ...rest] = argv;
+    if (command === 'echo') return { stdout: rest.join(' ') + '\n', stderr: '', code: 0 };
+    return { stdout: '', stderr: '', code: command === 'true' ? 0 : 127 };
+  }
+
+  async logs(id, expected) {
+    this.#confirm('container', id, expected);
+    return '';
+  }
+
+  async remove(kind, id, expected) {
+    if (!this.#confirm(kind, id, expected)) return;
+    this.mutations.push(['remove', id]);
+    this.objects.delete(id);
+  }
+
+  close() {}
+}
+
+/**
+ * Runs `effect` with process starts and network use turned into errors, and returns what it tried.
+ * Use it for code that must reach the outside only through a function it was given.
+ */
+export async function withTripwires(effect) {
+  const touched = [];
+  const trip = (name) => function tripwire() {
+    touched.push(name);
+    throw new Error(`Tripwire: ${name} is not allowed here.`);
+  };
+  const patches = [
+    [net.Socket.prototype, 'connect'], [net.Server.prototype, 'listen'], [tls, 'connect'], [dgram, 'createSocket'],
+    [globalThis, 'fetch'],
+    ...['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork'].map((name) => [childProcess, name]),
+  ].map(([owner, name]) => [owner, name, owner[name]]);
+  for (const [owner, name] of patches) owner[name] = trip(name);
+  syncBuiltinESMExports();
+  try {
+    await effect();
+  } finally {
+    for (const [owner, name, original] of patches) owner[name] = original;
+    syncBuiltinESMExports();
+  }
+  return touched;
+}
