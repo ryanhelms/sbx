@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { projectPath } from '../plan/config.js';
+import { walkPlan } from '../plan/walk.js';
 import { deny, digest, resolveExecutable } from './identity.js';
 
 const denialCodes = {
@@ -143,16 +144,20 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
     }
   }
 
-  for (const workload of workloads.values()) {
-    if (!workload.active || !['native', 'container'].includes(workload.run) ||
-        (workload.origin === 'job' && !jobs.has(workload.id))) continue;
-    for (const { key, action, value, location } of workload.environment) {
-      if (action !== 'drop') add('environment', workload.id, { phase: 'workload', key, action }, location, value);
-    }
-    for (const [key, { value, sensitive, location }] of Object.entries(workload.outputValues)) {
-      add('output', workload.id, { key, sensitive, type: value.domain }, location, value);
-    }
-  }
+  // The rows above follow the capability scopes in grant order and await path checks, so they stay
+  // explicit loops. This last pass reads every workload and needs no lookup, so it uses the plan walk.
+  walkPlan(plan, {
+    workload(workload) {
+      if (!workload.active || !['native', 'container'].includes(workload.run) ||
+          (workload.origin === 'job' && !jobs.has(workload.id))) return;
+      for (const { key, action, value, location } of workload.environment) {
+        if (action !== 'drop') add('environment', workload.id, { phase: 'workload', key, action }, location, value);
+      }
+      for (const [key, { value, sensitive, location }] of Object.entries(workload.outputValues)) {
+        add('output', workload.id, { key, sensitive, type: value.domain }, location, value);
+      }
+    },
+  });
   return rows;
 }
 
