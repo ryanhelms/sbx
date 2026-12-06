@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +13,7 @@ import { checkRun } from '../src/run/checks.js';
 import { readRunLog } from '../src/run/logs.js';
 import { runWorkloads } from '../src/run/runtime.js';
 import { openRunStore } from '../src/run/store.js';
+import { downRun } from '../src/run/supervisor.js';
 import { checkTrust, enrollTrust, reviewTrust } from '../src/trust/index.js';
 
 const launcher = fileURLToPath(new URL('../bin/sbx.js', import.meta.url));
@@ -314,6 +316,80 @@ test('disabled seed jobs satisfy dependencies and the seed client classifies log
     assert.equal(run.result.jobs.populate.status, 'skipped');
     assert.equal(run.result.jobs.consumer.status, 'succeeded');
   } finally { await run.stop(); }
+});
+
+// A seed whose database stops answering after the catalog, beside an app container behind the gateway.
+async function heldSeed(t) {
+  const upstream = createServer((request, response) => response.end('from the container'));
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  const port = upstream.address().port;
+  const f = await fixture(t, {
+    instance: { listeners: { ui: {} } },
+    routes: { app: { listener: 'ui', match: { kind: 'prefix', path: '/' }, target: 'web' } },
+    services: {
+      kiln: database,
+      web: { run: 'container', workload: { image: 'busybox:1.37' }, endpoint: { port: 8093, scheme: 'http' } },
+    },
+    jobs: {
+      note: { stage: 'beforeReady', environment: { UI: '$' + '{listeners.ui.origin}' },
+        argv: [process.execPath, '-e', "require('node:fs').writeFileSync('origin', process.env.UI)"] },
+      populate: seedJob(baseSeed, { stage: 'afterReady', needs: ['note'] }),
+    },
+  });
+  await f.approve();
+  const { engine, objects } = fakeEngine();
+  const published = (id) => objects.get(id)?.options?.ports ?? [];
+  engine.start = async (id) => published(id).map(({ target }) => ({ target, protocol: 'tcp', host: '127.0.0.1', port }));
+  engine.inspect = async (kind, id) => {
+    const object = objects.get(id);
+    return object ? { ...object, ports: published(id).map(({ target }) =>
+      ({ PrivatePort: target, PublicPort: port, IP: '127.0.0.1', Type: 'tcp' })) } : null;
+  };
+  const reached = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  let calls = 0;
+  engine.exec = async (id, expected, argv, { signal }) => {
+    const reply = (data) => ({ code: 0, stdout: JSON.stringify(data), stderr: '' });
+    if (calls++ === 0) return reply([table('stones', [column('token', 'int4')], { oid: 40, kind: 'r' })]);
+    const aborted = Promise.withResolvers();
+    const abort = () => aborted.reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    reached.resolve();
+    try { return await Promise.race([aborted.promise, answer.promise.then(() => reply(true))]); }
+    finally { signal.removeEventListener('abort', abort); }
+  };
+  return { f, engine, objects, reached: reached.promise, release: answer.resolve };
+}
+
+test('a running seed command does not hold up requests to a container route', { timeout: 30_000 }, async (t) => {
+  const { f, engine, reached, release } = await heldSeed(t);
+  const running = runFixture(f, { engine });
+  let session;
+  try {
+    await Promise.race([reached, running.then(() => assert.fail('The seed never reached its command.'))]);
+    const origin = await readFile(join(f.tree, 'origin'), 'utf8');
+    const response = await fetch(origin + '/', { signal: AbortSignal.timeout(5_000) });
+    assert.equal(await response.text(), 'from the container');
+  } finally {
+    release();
+    session = await running;
+    await session.stop();
+  }
+});
+
+test('down during a seed command removes everything', { timeout: 30_000 }, async (t) => {
+  const { f, engine, objects, reached } = await heldSeed(t);
+  const stop = new AbortController();
+  const running = runWorkloads(f, f.authority, { ...f, engine, signal: stop.signal,
+    onReady: () => assert.fail('The seed command should still be running.') });
+  running.catch(() => {});
+  t.after(() => stop.abort());
+  await reached;
+  const { issues } = await downRun({ store: f.store, tree: f.tree, engine });
+  assert.deepEqual(issues, []);
+  await running;
+  assert.equal(objects.size, 0);
 });
 
 test('identity log redaction handles passwords split between chunks', async () => {
