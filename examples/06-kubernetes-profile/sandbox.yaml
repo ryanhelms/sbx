@@ -1,0 +1,27 @@
+# Two containers. The same file runs on Docker or, with --profile k8s, on a local cluster.
+apiVersion: sandbox/v1alpha1
+source: {kind: overlay}
+profiles:
+  k8s: {}                           # same workloads. .sbx/config.yaml binds the cluster for it
+services:
+  web:
+    run: container
+    workload: {image: "busybox:1.37"}
+    argv: [httpd, -f, -p, "8080", -h, /tmp]
+    endpoint: {port: 8080, scheme: http}   # Docker publishes it. The cluster gets a port-forward
+    needs: [cache]
+    addEnv:
+      CACHE_HOST: cache             # the workload ID is the DNS name on both engines
+    engineOptions:
+      docker: {memory: 128m, cpus: 0.5}
+      kubernetes:
+        resources: {cpu: 250m, memory: 128Mi}
+  cache:
+    run: container
+    workload: {image: "redis:7"}
+    probe: {kind: argv, argv: [redis-cli, ping]}
+    engineOptions:
+      kubernetes:
+        resources:
+          requests: {cpu: 100m, memory: 64Mi}
+          limits: {cpu: 500m, memory: 256Mi}

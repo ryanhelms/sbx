@@ -1,0 +1,37 @@
+# Drafted by sbx init --detect from the files named below. Nothing was run.
+# Review every line. A line marked REVIEW is a guess. Then run trust review and enroll.
+#
+# DECISION NEEDED (DETECT_ENVIRONMENT): MAILER_API_KEY (from .env.example). Choose drop, or bind to a fake.
+apiVersion: sandbox/v1alpha2
+source: {kind: detected}
+services:
+  web:
+    run: native          # evidence: package.json:6 (configured); node 20.11.1 matches .nvmrc:1
+    argv: [npm, run, dev, --, --port, "${services.web.hostPort}"]
+    endpoint: {port: auto}  # the run chooses the port and passes it as SBX_PORT
+    needs: [migrate, redis]
+  postgres:
+    run: container       # evidence: .github/workflows/ci.yml:14 (declared); also prisma/schema.prisma:2 (configured), package.json:13 (inferred); postgres recipe
+    image: postgres:16
+    endpoint: {port: 5432}  # evidence: .github/workflows/ci.yml:18 (declared)
+  redis:
+    run: container       # evidence: .github/workflows/ci.yml:20 (declared); also package.json:11 (inferred); redis recipe
+    image: redis:7
+    endpoint: {port: 6379}  # evidence: .github/workflows/ci.yml:22 (declared)
+jobs:
+  migrate:
+    stage: beforeReady   # evidence: prisma/migrations/0001_init/migration.sql:1 (configured)
+    argv: [npx, prisma, migrate, deploy]
+    needs: [postgres]
+environment:
+  - services: [web, migrate]
+    bind:
+      # REVIEW: evidence: .env.example:1 (inferred); matched to postgres
+      DATABASE_URL: "postgres://postgres:${generated.pg-password}@127.0.0.1:${services.postgres.hostPort}/postgres"
+      # REVIEW: evidence: .env.example:2 (inferred); matched to redis
+      REDIS_URL: "redis://127.0.0.1:${services.redis.hostPort}"
+  - services: [postgres]
+    bind:
+      # evidence: .github/workflows/ci.yml:16 (declared); postgres recipe generates it, a value is never read
+      POSTGRES_PASSWORD: "${generated.pg-password}"
+  # DECISION NEEDED: MAILER_API_KEY (from .env.example). Choose drop, or bind to a fake.

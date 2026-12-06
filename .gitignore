@@ -3,3 +3,5 @@ dist/
 *.tgz
 .env
 .env.*
+# An env template of key names only, which an example needs for `detect --env-templates`.
+!examples/**/.env.example

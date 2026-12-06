@@ -1,0 +1,14 @@
+# The app. Nothing in this file names an engine.
+services:
+  web:
+    image: busybox:1.37
+    command: [httpd, -f, -p, "8080", -h, /tmp]
+    ports:
+      - {target: 8080, app_protocol: http}
+    environment:
+      CACHE_HOST: cache
+    depends_on:
+      cache: {condition: service_healthy}
+  cache:
+    image: redis:7
+    healthcheck: {test: [CMD, redis-cli, ping]}

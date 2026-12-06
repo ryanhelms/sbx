@@ -1,0 +1,23 @@
+# One native process, declared in the overlay alone. There is no Compose file.
+apiVersion: sandbox/v1alpha1
+source: {kind: overlay}
+inputs:
+  greeting: {type: string, default: hello}
+services:
+  api:
+    run: native
+    argv: [node, server.js]
+    cwd: .
+    endpoint: {port: auto}          # the run picks a loopback port and passes it as SBX_PORT
+    probe: {kind: http, url: "${services.api.origin}/ready"}
+    workload:
+      env:
+        LOG_LEVEL: info             # a literal the overlay keeps
+        GREETING:                   # declared without a value, bound below
+        PUBLIC_URL:
+environment:
+  - services: api
+    keep: [LOG_LEVEL]
+    bind:
+      GREETING: "${inputs.greeting}"
+      PUBLIC_URL: "${services.api.origin}"

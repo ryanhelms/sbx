@@ -1,0 +1,7 @@
+# Copy the `tools` block into ~/.config/sbx/config.yaml (or $XDG_CONFIG_HOME/sbx/config.yaml).
+# Only the machine says where an evaluator is. sbx never searches PATH and never reads this example file.
+apiVersion: sbx.config/v1alpha1
+tools:
+  cue: {path: /opt/homebrew/bin/cue}
+  jsonnet: {path: /opt/homebrew/bin/jsonnet}
+  pkl: {path: /opt/homebrew/bin/pkl}

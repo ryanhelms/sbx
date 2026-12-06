@@ -571,6 +571,12 @@ test('config explain shows each setting with its layer and position, and what ea
   assert.deepEqual(Object.keys(one.result.bindings), ['runtime']);
   assert.deepEqual(one.result.bindings.runtime.bound.overridden, ['profile', 'shared', 'global', 'builtin']);
   const alt = await explainSettings({ tree: env.tree, profile: 'alt' }, 'bindings.runtime');
+  // The selected profile replaces the port's binding in every file, so each of those is marked.
+  assert.deepEqual(alt.values.map(({ path, layer, overridden }) => [path, layer, overridden]), [
+    ['bindings.runtime', 'global', true], ['bindings.runtime.type', 'shared', true], ['bindings.runtime.type', 'builtin', true],
+  ]);
+  assert.equal((await explainSettings({ tree: env.tree, profile: 'alt' })).values
+    .find(({ path }) => path === 'profiles.alt.bindings.runtime').overridden, undefined);
   assert.deepEqual([alt.bindings.runtime.bound.instance, alt.bindings.runtime.bound.source.layer, alt.bindings.runtime.bound.source.profile],
     ['docker-a', 'profile', 'alt']);
   const sockets = await sbx('config', 'explain', 'providers.docker-a', '--tree', env.tree);

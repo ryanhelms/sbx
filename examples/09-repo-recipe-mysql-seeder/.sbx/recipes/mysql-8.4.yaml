@@ -1,0 +1,16 @@
+# A repo recipe. It beats the built-in mysql recipe, for the 8.4 tags only.
+# The built-in recipe generates the root password. This one also generates the app user's password,
+# so the seed job can log in as that user.
+apiVersion: recipe/v1alpha1
+image: mysql
+tags: ["8.4"]                       # matches 8.4, 8.4.3 and 8.4-oracle
+generated:
+  - {key: MYSQL_ROOT_PASSWORD, bytes: 24, encoding: hex}
+  - {key: MYSQL_PASSWORD, bytes: 24, encoding: hex}
+seeder: mysql                       # seed jobs on this image use the mysql seeder
+# The fields below are recorded for later use. The plan does not apply them yet.
+ports:
+  - {target: 3306, protocol: tcp}
+probe: {kind: tcp, port: 3306}
+storage:
+  - {target: /var/lib/mysql}

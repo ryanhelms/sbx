@@ -1,0 +1,53 @@
+# One gateway listener in front of two native workloads, with an HTTP check and a command check.
+apiVersion: sandbox/v1alpha1
+source: {kind: overlay}
+services:
+  api:
+    run: native
+    argv: [node, server.js, api]
+    cwd: .
+    endpoint: {port: auto}
+    probe: {kind: http, url: "${services.api.origin}/ready"}
+    workload: {}
+  docs:
+    run: native
+    argv: [node, server.js, docs]
+    cwd: .
+    endpoint: {port: auto}
+    probe: {kind: http, url: "${services.docs.origin}/ready"}
+    workload: {}
+instance:
+  listeners:
+    front: {}                       # plain HTTP on an assigned 127.0.0.1 port
+routes:
+  api:
+    listener: front
+    match: {kind: prefix, path: /api}
+    stripPrefix: true               # /api/ready reaches the workload as /ready
+    target: api
+  docs:
+    listener: front
+    match: {kind: prefix, path: /docs}
+    stripPrefix: true
+    target: docs
+  admin:
+    listener: front
+    match: {kind: exact, path: /admin}
+    reject: 403                     # answered by the gateway itself
+checks:
+  api-ready:
+    url: "${listeners.front.origin}/api/ready"
+    status: 200
+    bodyIncludes: api
+    timeoutMs: 3000
+  docs-ready:
+    url: "${listeners.front.origin}/docs/ready"
+    bodyIncludes: docs
+  admin-closed:
+    url: "${listeners.front.origin}/admin"
+    status: 403
+  same-run:
+    argv: [node, scripts/same-run.js]
+    environment:
+      FRONT: "${listeners.front.origin}"
+    timeoutMs: 5000

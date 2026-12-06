@@ -1,0 +1,13 @@
+# Shared repo settings. They ask for an engine. Only the machine says where one is.
+apiVersion: sbx.config/v1alpha1
+bindings:
+  runtime: {type: docker}           # by type: the machine's default Docker instance
+profiles:
+  podman:
+    bindings:
+      runtime: {type: podman}       # by type: the machine's default Podman instance
+  rootless:
+    bindings:
+      runtime: podman-local         # by name: every machine must define an instance called this
+supports:
+  runtime: [docker, podman]

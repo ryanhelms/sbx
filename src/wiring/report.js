@@ -124,7 +124,7 @@ function leaves(layer, at, data, path = []) {
   return path.length < 2 ? [] : [{ path: path.join('.'), unit: unitOf(path), value: data, layer, ...at(...path) }];
 }
 
-function settingValues({ settings, instances, flags }) {
+function settingValues({ settings, instances, flags, profile }) {
   const none = () => ({});
   const flagData = {
     providers: Object.fromEntries(Object.values(flags).map(({ type, options }) => [type, { type, ...options }])),
@@ -144,9 +144,13 @@ function settingValues({ settings, instances, flags }) {
     ...leaves('builtin', none, builtinData),
   ];
   const rank = (layer) => layerOrder.indexOf(layer);
+  // The selected profile is a layer of its own: a port it binds replaces that port's binding in every file.
+  const profiled = (unit) => profile != null && unit.startsWith('bindings.') &&
+    values.some((other) => other.unit === `profiles.${profile}.${unit}`);
   return values.map(({ unit, ...value }) => ({
     ...value,
-    ...(values.some((other) => other.unit === unit && rank(other.layer) < rank(value.layer)) && { overridden: true }),
+    ...((values.some((other) => other.unit === unit && rank(other.layer) < rank(value.layer)) ||
+      (value.layer !== 'flag' && profiled(unit))) && { overridden: true }),
   })).sort((a, b) => a.path.localeCompare(b.path) || rank(a.layer) - rank(b.layer));
 }
 

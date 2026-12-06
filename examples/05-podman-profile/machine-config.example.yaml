@@ -1,0 +1,15 @@
+# Copy to ~/.config/sbx/config.yaml (or $XDG_CONFIG_HOME/sbx/config.yaml) and fix the socket paths.
+# Machine settings live outside every repo. sbx never reads this example file.
+apiVersion: sbx.config/v1alpha1
+providers:
+  docker-local:
+    type: docker
+    socket: /var/run/docker.sock
+  podman-local:
+    type: podman
+    socket: /run/user/1000/podman/podman.sock   # rootless: $XDG_RUNTIME_DIR/podman/podman.sock
+defaults:
+  docker: docker-local              # what {type: docker} means on this machine
+  podman: podman-local              # what {type: podman} means on this machine
+bindings:
+  runtime: docker-local

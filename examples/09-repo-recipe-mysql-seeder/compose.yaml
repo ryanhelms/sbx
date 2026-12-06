@@ -1,0 +1,15 @@
+# The database. It sets no password: the recipe in .sbx/recipes/ generates them for each run.
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: depot
+      MYSQL_USER: depot             # its password is MYSQL_PASSWORD
+    # TCP is closed while the image creates the database. `mysqladmin ping` exits 0 once the server answers.
+    healthcheck:
+      test: [CMD, mysqladmin, ping, --protocol=tcp, -h, 127.0.0.1]
+      interval: 2s
+      retries: 30
+    volumes: [db-data:/var/lib/mysql]
+volumes:
+  db-data:
