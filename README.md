@@ -2561,9 +2561,10 @@ launcher, policy, and engine.
   image is matched by its tag on each node, not by a content ID. Endpoints are
   TCP only. A volume is always a 1Gi claim on the default storage class. See the
   [Kubernetes limits](#kubernetes).
-- **Real-engine tests are gated and not in CI.** CI runs `npm test`, which uses
-  fake engines. The Docker, Podman, Kubernetes, CUE, Jsonnet and Pkl tests run
-  only when you set their [environment variables](#gated-tests).
+- **Real-engine tests are gated.** `npm test` uses fake engines. The Docker,
+  Podman, Kubernetes, CUE, Jsonnet and Pkl tests run only when you set their
+  [environment variables](#gated-tests). CI sets them in separate jobs, on
+  Linux only.
 - **Evaluator memory is not limited.** A frontend evaluator has a time limit and
   an output limit only. The Pkl scan is best effort.
 - **Windows is not supported.** WSL2 is untested.
@@ -2910,8 +2911,13 @@ the CA explicitly to test clients. CI runs `npm ci --ignore-scripts` and
 
 ### Gated tests
 
-The tests against real tools are skipped unless you set their variables. They
-are not in CI. Each needs its images already loaded: sbx pulls nothing.
+The tests against real tools are skipped unless you set their variables. Each
+needs its images already loaded: sbx pulls nothing.
+
+CI runs them on Linux in four jobs beside `test`: `docker`, `podman`,
+`kubernetes` and `frontends`. The `podman` job runs in a Fedora container with
+systemd, because Podman runs health checks from systemd timers. The
+`kubernetes` job uses a kind cluster.
 
 | Variable | Also set | Runs | Needs |
 | --- | --- | --- | --- |
