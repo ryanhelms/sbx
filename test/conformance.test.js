@@ -36,6 +36,21 @@ runtimeConformance('docker', {
   timeout: 180_000,
 });
 
+// Needs a local Podman service, 6.2 or newer, that holds busybox:1.37. Run it on Linux, beside the service.
+runtimeConformance('podman', {
+  skip: process.env.SBX_TEST_PODMAN !== '1' && 'set SBX_TEST_PODMAN=1 and SBX_TEST_PODMAN_SOCKET to use a local Podman service',
+  open: () => runtimeProviders.get('podman').open({ socket: process.env.SBX_TEST_PODMAN_SOCKET }),
+  image: 'busybox:1.37',
+  listener: { command: ['httpd', '-f', '-p', '8093'], port: 8093 },
+  engineOptions: { memory: '64m', pidsLimit: 64, tmpfs: { '/scratch-tmp': { size: '1m' } }, stopSignal: 'SIGTERM' },
+  unsafeOptions: [
+    { privileged: true }, { networkMode: 'host' }, { pid: 'host' }, { ipc: 'host' }, { userns: 'keep-id' }, { capAdd: ['SYS_ADMIN'] },
+    { binds: ['/:/host'] }, { devices: ['/dev/kmsg'] }, { ports: ['0.0.0.0:8093:8093'] }, { labels: { 'io.sandbox.run': 'x' } },
+    { platform: 'linux/amd64' },
+  ],
+  timeout: 180_000,
+});
+
 runtimeConformance('native', { workloads: 'native', open: () => runtimeProviders.get('native').open() });
 
 // Source reader port.

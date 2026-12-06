@@ -6,19 +6,8 @@ import { DiscoveryError } from '../errors.js';
 import { checkIntent, fullId, objectName as volumeId, planIntent } from './docker-intents.js';
 import { RunError } from './errors.js';
 
-const api = '/v1.48';
 const maxResponse = 2 * 1024 * 1024;
 const routes = { container: 'containers', volume: 'volumes', network: 'networks' };
-
-function objectPath(kind, id) {
-  if (!Object.hasOwn(routes, kind) || !(kind === 'volume' ? volumeId : fullId).test(id)) {
-    throw new RunError('OWNERSHIP_MISMATCH', 'Docker requires an exact recorded object ID.');
-  }
-  return `/${routes[kind]}/${encodeURIComponent(id)}`;
-}
-
-const unavailable = () => new RunError('ENGINE_UNAVAILABLE', 'Could not communicate with the accepted local Docker socket.');
-const unexpected = () => new RunError('ENGINE_RESPONSE', 'Docker returned an unexpected response.');
 
 function demultiplex(data) {
   if (!data?.length) return '';
@@ -32,7 +21,7 @@ function demultiplex(data) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function execOutput(bytes) {
+function execOutput(bytes, unexpected) {
   const streams = { 1: [], 2: [] };
   for (let offset = 0; offset < bytes.length;) {
     if (offset + 8 > bytes.length || bytes.readUIntBE(offset + 1, 3) !== 0 ||
@@ -45,10 +34,42 @@ function execOutput(bytes) {
   return { stdout: Buffer.concat(streams[1]).toString('utf8'), stderr: Buffer.concat(streams[2]).toString('utf8') };
 }
 
-export function dockerBackend(socketPath = '/var/run/docker.sock') {
-  if (!isAbsolute(socketPath) || socketPath.includes('\0')) {
-    throw new DiscoveryError('ENGINE_SOCKET', 'Use an absolute path to an explicitly accepted local Docker Unix socket.');
+/** What Docker itself needs. Another engine that serves this API replaces only the entries that differ. */
+const docker = Object.freeze({
+  type: 'docker', label: 'Docker', api: '/v1.48', planIntent, checkIntent,
+  async identify(get) {
+    const value = await get('/info');
+    if (value?.OSType !== 'linux' || Number(value.ServerVersion?.split('.')[0]) < 28 ||
+        !/^\d+\./.test(value.ServerVersion ?? '') ||
+        (process.platform === 'darwin' ? value.OperatingSystem !== 'Docker Desktop' : process.platform !== 'linux') ||
+        typeof value.ID !== 'string' || !value.ID) {
+      throw new RunError('ENGINE_UNSUPPORTED', 'Use Docker Engine 28+ on Linux or Docker Desktop with Engine 28+ on macOS.');
+    }
+    return value.ID;
+  },
+});
+
+export const dockerBackend = (socketPath = '/var/run/docker.sock') => apiBackend(socketPath, docker);
+
+/**
+ * A runtime over a local Unix socket that serves the Docker Engine API. The dialect names the engine,
+ * recognises it, plans its intents and may confirm what a started workload published.
+ */
+export function apiBackend(socketPath, dialect) {
+  const { type, label, api, planIntent, checkIntent } = dialect;
+  if (typeof socketPath !== 'string' || !isAbsolute(socketPath) || socketPath.includes('\0')) {
+    throw new DiscoveryError('ENGINE_SOCKET', `Use an absolute path to an explicitly accepted local ${label} Unix socket.`);
   }
+  const unavailable = () => new RunError('ENGINE_UNAVAILABLE', `Could not communicate with the accepted local ${label} socket.`);
+  const unexpected = () => new RunError('ENGINE_RESPONSE', `${label} returned an unexpected response.`);
+
+  function objectPath(kind, id) {
+    if (!Object.hasOwn(routes, kind) || !(kind === 'volume' ? volumeId : fullId).test(id)) {
+      throw new RunError('OWNERSHIP_MISMATCH', `${label} requires an exact recorded object ID.`);
+    }
+    return `/${routes[kind]}/${encodeURIComponent(id)}`;
+  }
+
   const agent = new Agent({ keepAlive: true, maxSockets: 1 });
   let opened = false;
   let identity;
@@ -59,11 +80,13 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
     return createConnection({ path: socketPath });
   };
 
-  async function apiRequest(method, path, data, statuses, timeout = 10_000, binary = false) {
+  const apiRequest = (method, path, ...rest) => send(method, api + path, ...rest);
+
+  async function send(method, path, data, statuses, timeout = 10_000, binary = false) {
     const body = data === undefined ? undefined : JSON.stringify(data);
     return new Promise((resolve, reject) => {
       const req = request({
-        socketPath, path: api + path, method, agent, signal: AbortSignal.timeout(timeout),
+        socketPath, path, method, agent, signal: AbortSignal.timeout(timeout),
         headers: body === undefined ? {} : {
           'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body),
         },
@@ -80,7 +103,7 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
           if (!statuses.includes(response.statusCode)) {
             // A client error is an answer: the request created nothing. Anything else leaves that open.
             const refused = response.statusCode >= 400 && response.statusCode < 500;
-            reject(new RunError('ENGINE_OPERATION', 'Docker refused the requested operation.', { refused }));
+            reject(new RunError('ENGINE_OPERATION', `${label} refused the requested operation.`, { refused }));
             return;
           }
           try {
@@ -125,7 +148,7 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
         receive(head);
         socket.on('data', receive);
         socket.once('end', () => {
-          try { resolve(execOutput(Buffer.concat(chunks))); }
+          try { resolve(execOutput(Buffer.concat(chunks), unexpected)); }
           catch (error) { reject(error); }
           socket.destroy();
         });
@@ -135,7 +158,7 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
       req.once('response', (response) => {
         response.destroy();
         reject(new RunError(response.statusCode === 500 ? 'ENGINE_EXEC_START' : 'ENGINE_OPERATION',
-          'Docker refused to attach to the recorded exec.'));
+          `${label} refused to attach to the recorded exec.`));
       });
       req.once('error', () => reject(unavailable()));
       req.end(body);
@@ -168,24 +191,18 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
     if (actual === null) return null;
     if (actual.id !== expected.id || actual.stamp !== expected.stamp ||
         !Object.entries(expected.labels).every(([key, value]) => actual.labels?.[key] === value)) {
-      throw new RunError('OWNERSHIP_MISMATCH', 'Docker ownership changed before mutation.');
+      throw new RunError('OWNERSHIP_MISMATCH', `${label} ownership changed before mutation.`);
     }
     return actual;
   }
 
   return {
-    type: 'docker',
+    type,
     close: () => agent.destroy(),
     async identify() {
-      if (identity !== undefined) return identity;
-      const { value } = await apiRequest('GET', '/info', undefined, [200]);
-      if (value?.OSType !== 'linux' || Number(value.ServerVersion?.split('.')[0]) < 28 ||
-          !/^\d+\./.test(value.ServerVersion ?? '') ||
-          (process.platform === 'darwin' ? value.OperatingSystem !== 'Docker Desktop' : process.platform !== 'linux') ||
-          typeof value.ID !== 'string' || !value.ID) {
-        throw new RunError('ENGINE_UNSUPPORTED', 'Use Docker Engine 28+ on Linux or Docker Desktop with Engine 28+ on macOS.');
-      }
-      identity = 'docker:' + value.ID;
+      // A path that starts with a version is sent as it is. The others get this engine's API version.
+      const get = async (path) => (await send('GET', /^\/v\d/.test(path) ? path : api + path, undefined, [200])).value;
+      identity ??= `${type}:` + await dialect.identify(get);
       return identity;
     },
     async image(reference) {
@@ -271,7 +288,7 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
       if (!value) return null;
       if (value.Id !== id || !value.State ||
           !Object.entries(expected.labels).every(([key, label]) => value.Config?.Labels?.[key] === label)) {
-        throw new RunError('OWNERSHIP_MISMATCH', 'Docker ownership changed before reading workload state.');
+        throw new RunError('OWNERSHIP_MISMATCH', `${label} ownership changed before reading workload state.`);
       }
       const { Running: running, ExitCode: exitCode, Health: health } = value.State;
       return { running, exitCode, health: health?.Status };
@@ -281,9 +298,20 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
       await apiRequest('POST', objectPath('container', id) + '/start', undefined, [204, 304]);
       const actual = await confirm('container', id, expected);
       if (!actual || !Array.isArray(actual.ports)) throw unexpected();
-      return actual.ports.filter(({ PublicPort }) => PublicPort !== undefined).map((port) => ({
+      const published = actual.ports.filter(({ PublicPort }) => PublicPort !== undefined).map((port) => ({
         target: port.PrivatePort, protocol: port.Type, host: port.IP, port: port.PublicPort,
       }));
+      if (!dialect.published) return published;
+      const { value } = await apiRequest('GET', objectPath('container', id) + '/json', undefined, [200]);
+      if (value?.Id !== id) throw unexpected();
+      try {
+        dialect.published(published, value);
+      } catch (error) {
+        // The workload must not keep an address it was never given. It stays on record and is removed with the run.
+        await apiRequest('POST', objectPath('container', id) + '/stop?t=0', undefined, [204, 304, 404]);
+        throw error;
+      }
+      return published;
     },
     async remove(kind, id, expected) {
       const path = objectPath(kind, id);
