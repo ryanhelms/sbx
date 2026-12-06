@@ -1,3 +1,4 @@
+import { decodeYaml } from '../compose/yaml.js';
 import { DiscoveryError } from '../errors.js';
 
 export const invalidFile = (file, line, message) =>
@@ -153,4 +154,34 @@ export async function eachFile(files, warn, read) {
 export function workloadId(folder, app) {
   if (folder === (app ?? '.')) return 'web';
   return app ? undefined : folder.replace(/[^\w.-]+/g, '-');
+}
+
+/** The ID of a job that belongs to a workload: `migrate` for `web`, `api-migrate` for `api`. */
+export const jobId = (workload, name) => (workload === 'web' ? name : `${workload}-${name}`);
+
+/** The folder that holds `marker`, the last part of a path: `apps/shop` for `apps/shop/prisma/schema.prisma`. */
+export function folderAbove(path, marker) {
+  const index = `/${path}`.lastIndexOf(`/${marker}`);
+  return index <= 0 ? '.' : path.slice(0, index - 1);
+}
+
+// Decoded YAML nodes, read without trusting their shape.
+export const yamlMap = (node) => (node?.kind === 'mapping' ? node.entries : new Map());
+export const yamlList = (node) => (node?.kind === 'sequence' ? node.items : []);
+export const yamlScalar = (node) => (node?.kind === 'scalar' && node.value !== null ? node.value : undefined);
+
+/** Decodes each document of a YAML stream. A document keeps its line numbers in the file. */
+export function yamlDocuments(file) {
+  const documents = [];
+  let start = 0;
+  const rows = file.text.split('\n');
+  for (const [index, row] of [...rows, '---'].entries()) {
+    if (!/^---(?:\s|$)/.test(row)) continue;
+    const body = rows.slice(start, index).join('\n');
+    if (body.replace(/^\s*#.*$/gm, '').trim()) {
+      documents.push(decodeYaml('\n'.repeat(start) + body, file.path, { redactErrors: true }));
+    }
+    start = index + 1;
+  }
+  return documents;
 }

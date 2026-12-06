@@ -11,6 +11,7 @@ export const defaultLimits = Object.freeze({
   maxPrefixBytes: 256 * 1024, // the part of a lockfile that is read
   maxTotalBytes: 8 * 1024 * 1024, // every read together
   maxFacts: 2_000,
+  maxDetectorFiles: 500, // files one detector is given
   maxMilliseconds: 10_000,
 });
 
@@ -30,8 +31,29 @@ const secretNames = [
   /^_netrc$/i, /^credentials(?:\..*)?$/i, /^secrets?(?:\..*)?$/i, /\.tfvars(?:\.json)?$/i, /\.tfstate(?:\..*)?$/i,
   /^kubeconfig(?:\..*)?$/i, /^service[-_]?account.*\.json$/i, /^(?:master|credentials\.yml)\.(?:key|enc)$/i,
 ];
-// A template holds key names and placeholder values. A later, opt-in detector reads these.
+// A template holds key names and placeholder values. It stays unopened unless the user opts in.
 const templateName = /^\.env\.(?:example|sample|template|dist|defaults)$/i;
+const readableTemplate = /^\.env\.(?:example|sample|template|dist)$/;
+
+/**
+ * Reduces an env template to its key names before anything else sees it. A key line becomes `KEY=`,
+ * a blank or comment line becomes empty and any other line becomes `?`. Line numbers are kept.
+ */
+export function templateKeys(text) {
+  let quote = null;
+  return text.split('\n').map((raw) => {
+    const line = raw.replace(/\r$/, '');
+    if (quote) {
+      // The rest of a quoted value that spans lines. It can look like a key line.
+      if (line.includes(quote)) quote = null;
+      return '';
+    }
+    const [, key, value] = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line) ?? [];
+    if (!key) return /^\s*(?:#.*)?$/.test(line) ? '' : '?';
+    if ((value[0] === '"' || value[0] === "'") && !value.slice(1).includes(value[0])) quote = value[0];
+    return `${key}=`;
+  }).join('\n');
+}
 
 export function secretReason(name) {
   if (templateName.test(name)) return 'env-template';
@@ -70,9 +92,10 @@ async function readPrefix(path, max) {
  * Walks the tree once and lists the files a detector may be given. It opens only `.gitignore`
  * files. `read` then opens one listed file, within the byte limits.
  */
-export async function scanTree(root, limits) {
+export async function scanTree(root, limits, { envTemplates = false } = {}) {
   const started = Date.now();
   const files = [];
+  const templates = new Set();
   const skipped = {};
   const hit = [];
   let entries = 0;
@@ -127,7 +150,10 @@ export async function scanTree(root, limits) {
           reach('maxDepth', `Folders more than ${limits.maxDepth} levels deep were not read.`);
         } else await walk(join(directory, entry.name), path + '/', depth + 1, rules);
       } else if (!entry.isFile()) skip('special');
-      else if (secretReason(entry.name)) skip(secretReason(entry.name));
+      else if (envTemplates && readableTemplate.test(entry.name) && !isIgnored(rules, path, false)) {
+        templates.add(path);
+        files.push(path);
+      } else if (secretReason(entry.name)) skip(secretReason(entry.name));
       else if (isIgnored(rules, path, false)) skip('gitignored');
       else files.push(path);
     }
@@ -149,11 +175,11 @@ export async function scanTree(root, limits) {
     } else if ((total += content.bytes) > limits.maxTotalBytes) {
       stop('maxTotalBytes', `More than ${limits.maxTotalBytes} bytes were read. The scan stopped early.`);
     } else {
-      result = { path, text: content.text, truncated: content.truncated };
+      result = { path, text: templates.has(path) ? templateKeys(content.text) : content.text, truncated: content.truncated };
     }
     cache.set(key, result);
     return result;
   }
 
-  return { files, skipped, hit, read, skip, reach };
+  return { files, skipped, hit, read, skip, reach, isTemplate: (path) => templates.has(path) };
 }

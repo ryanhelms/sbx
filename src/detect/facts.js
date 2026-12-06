@@ -8,7 +8,7 @@ export const reviewTiers = ['inferred', 'suggested'];
 // What each kind of fact is about (`subject`) and what it claims (`values`). Facts with the same
 // kind and subject fields describe one thing. Only the value fields can disagree.
 export const kinds = {
-  workload: { subject: ['workload'], values: ['image', 'build', 'path'] },
+  workload: { subject: ['workload'], values: ['image', 'build', 'path', 'workdir'] },
   'start-command': { subject: ['workload'], values: ['command'] },
   'test-command': { subject: ['workload'], values: ['command'] },
   'build-command': { subject: ['workload'], values: ['command'] },

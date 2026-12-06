@@ -84,3 +84,20 @@ export function runtimeOfImage(image) {
 }
 
 export const runtimeOfName = (name) => runtimeImages[name];
+
+// The names that tools give a database, as the service each one needs. An embedded database, such
+// as SQLite or H2, needs no service and is left out.
+const databases = {
+  postgresql: 'postgres', postgres: 'postgres', pg: 'postgres', postgis: 'postgres', mysql: 'mysql', mysql2: 'mysql', trilogy: 'mysql',
+  mariadb: 'mariadb', mongodb: 'mongo', mongo: 'mongo', sqlserver: 'mssql', mssql: 'mssql', oracle: 'oracle', cockroachdb: 'cockroach',
+  redis: 'redis',
+};
+
+export function databaseFor(name) {
+  const known = String(name).toLowerCase();
+  return Object.hasOwn(databases, known) ? databases[known] : undefined;
+}
+
+/** The database kind at the start of a connection URL. Nothing after the scheme is looked at. */
+export const databaseOfUrl = (url) =>
+  databaseFor(/^["']?(?:(?:jdbc|r2dbc):)?([a-z][a-z0-9]*)(?:\+[\w.-]+)?:/i.exec(String(url).trim())?.[1]);
