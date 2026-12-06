@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  builtinCommands, commands, createCommandRegistry, dispatch, failures, flag, text, usageText,
+} from '../src/commands/index.js';
+import { DiscoveryError } from '../src/errors.js';
+import { RunError } from '../src/run/errors.js';
+
+const project = fileURLToPath(new URL('../', import.meta.url));
+const bin = join(project, 'bin', 'sbx.js');
+const names = ['inventory', 'doctor', 'validate', 'plan', 'init', 'trust', 'up', 'ls', 'check', 'logins', 'logs', 'down', 'gc', 'recipes'];
+
+const help = `Usage:
+  sbx inventory [--tree <directory>] [--compose <file>]
+  sbx doctor [--tree <directory>] [--config <file>] [--profile <name>] [--docker-socket <path>]
+  sbx validate [--tree <directory>] [--config <file>] [--profile <name>]
+  sbx plan [--explain] [--tree <directory>] [--config <file>] [--profile <name>]
+  sbx init [--write] [--tree <directory>] [--config <file>] [--profile <name>]
+  sbx trust <review|enroll> [--grant-store <directory>] [--tree <directory>] [--config <file>] [--profile <name>]
+      [--linked-root <directory>]... [--exec-dir <directory>]...
+  sbx trust check [--grant-store <directory>] [--tree <directory>] [--config <file>] [--profile <name>]
+  sbx trust revoke [--grant-store <directory>] [--tree <directory>]
+  sbx up [--grant-store <directory>] [--run-store <directory>] [--tree <directory>] [--config <file>]
+      [--profile <name>] [--docker-socket <path>] [--seed <number>]
+  sbx ls [--run-store <directory>] [--tree <directory> | --all]
+  sbx check [<run-id>] [--run-store <directory>] [--tree <directory>]
+  sbx logins [<run-id>] [--run-store <directory>] [--tree <directory>]
+  sbx logs <run-id> [--run-store <directory>] [--tree <directory>]
+  sbx down [<run-id>] [--run-store <directory>] [--tree <directory>] [--docker-socket <path>]
+  sbx gc [--run-store <directory>] [--tree <directory>] [--docker-socket <path>] [--apply]
+  sbx recipes [--tree <directory>]
+
+Grant store defaults to ~/.sbx-grants. Run store defaults to ~/.sbx-runs.
+Use sbx ls to find the run ID when several runs match a tree.
+Command results use versioned JSON. Errors and progress go to stderr.`;
+
+// Runs a command line in-process and collects what the dispatcher would print.
+async function run(registry, ...argv) {
+  const stdout = [];
+  const stderr = [];
+  const exitCode = await dispatch(registry, argv, {
+    launcher: bin, out: (line) => stdout.push(line), err: (line) => stderr.push(line),
+  });
+  return { exitCode, stdout, error: stderr.length ? JSON.parse(stderr[0]).error : undefined };
+}
+
+test('the registry lists the built-in commands, each with its own flags, usage and execution', () => {
+  assert.deepEqual(commands.list().map(({ type }) => type), names);
+  assert.deepEqual(commands.types(), [...names].sort());
+  assert.equal(builtinCommands.length, 14);
+  const fallbacks = Object.values(failures);
+  for (const command of commands.list()) {
+    assert.equal(commands.get(command.type), command);
+    assert.ok(Object.isFrozen(command), command.type);
+    assert.ok(command.usage.length && command.usage.every((line) => line.startsWith(command.type + ' ')), command.type);
+    for (const [name, kind] of Object.entries(command.options)) assert.match(kind.type, /^(?:string|boolean)$/, name);
+    assert.equal(typeof command.execute, 'function', command.type);
+    for (const member of ['validate', 'exitCode']) assert.match(typeof command[member], /^(?:function|undefined)$/, member);
+    assert.ok(fallbacks.includes(command.failure), command.type);
+  }
+  const fallback = (type) => commands.get(type).failure.code;
+  assert.equal(fallback('inventory'), 'DISCOVERY_FAILED');
+  assert.equal(fallback('trust'), 'TRUST_FAILED');
+  for (const type of ['up', 'ls', 'logs', 'logins', 'check', 'down', 'gc']) assert.equal(fallback(type), 'RUN_FAILED');
+  for (const type of ['doctor', 'validate', 'plan', 'init', 'recipes']) assert.equal(fallback(type), 'PLAN_FAILED');
+  assert.deepEqual(Object.keys(commands.get('recipes').options), ['tree']);
+  assert.deepEqual(commands.get('trust').actions, ['review', 'enroll', 'check', 'revoke']);
+});
+
+test('a command needs a name, usage lines, an options table and an execute function', () => {
+  const registry = createCommandRegistry();
+  const command = { type: 'echo', usage: ['echo'], options: {}, execute() {} };
+  for (const lacking of ['type', 'usage', 'options', 'execute']) {
+    assert.throws(() => registry.register({ ...command, [lacking]: undefined }), { code: 'PROVIDER_INVALID' }, lacking);
+  }
+  registry.register(command);
+  assert.throws(() => registry.register(command), { code: 'PROVIDER_CONFLICT' });
+});
+
+test('help is assembled from the commands and printed without a command or with --help', async () => {
+  assert.equal(usageText(commands), help);
+  for (const argv of [[], ['--help'], ['-h'], ['plan', '--help'], ['bogus', '--apply', '-h']]) {
+    assert.deepEqual(await run(commands, ...argv), { exitCode: 0, stdout: [help], error: undefined });
+  }
+  const { stdout: [line] } = await run(commands, '--json', '--help');
+  assert.deepEqual(JSON.parse(line), { version: 1, usage: help });
+  const invalid = await run(commands, '--json');
+  assert.equal(invalid.exitCode, 2);
+  assert.deepEqual(invalid.error, { code: 'INVALID_ARGUMENT', message: help });
+});
+
+test('each command rejects flags, positionals and values outside its own rules before it runs', async () => {
+  const rejected = [
+    ['bogus'], ['plan', '--bogus'], ['plan', 'extra'], ['plan', '--tree', ''], ['plan', '--write'], ['plan', '--run-store', 'runs'],
+    ['init', '--explain'], ['inventory', '--config', 'sandbox.yaml'], ['inventory', '--profile', 'dev'],
+    ['validate', '--docker-socket', 'docker.sock'], ['validate', '--grant-store', 'grants'], ['validate', '--seed', '5'],
+    ['recipes', '--compose', 'compose.yaml'], ['recipes', '--config', 'sandbox.yaml'],
+    ['trust'], ['trust', 'grant'], ['trust', 'review', 'extra'], ['trust', 'check', '--linked-root', 'roots'],
+    ['trust', 'revoke', '--exec-dir', 'bin'], ['trust', 'revoke', '--profile', 'dev'], ['trust', 'review', '--run-store', 'runs'],
+    ['up', 'a'.repeat(8)], ['up', '--seed', 'five'], ['up', '--seed', '1.5'], ['up', '--seed', '9007199254740992'], ['up', '--apply'],
+    ['ls', '--all', '--tree', 'tree'], ['ls', '--compose', 'compose.yaml'], ['ls', '--docker-socket', 'docker.sock'],
+    ['ls', '--grant-store', 'grants'], ['check', '--all'], ['check', 'a', 'b'], ['logs'], ['logs', '--profile', 'dev', 'a'.repeat(8)],
+    ['logins', '--docker-socket', 'docker.sock'], ['down', '--apply'], ['down', '--config', 'sandbox.yaml'], ['gc', 'a'.repeat(8)],
+    ['gc', '--all'], ['doctor', '--run-store', 'runs'], ['doctor', '--linked-root', 'roots'],
+  ];
+  for (const argv of rejected) {
+    assert.deepEqual(await run(commands, ...argv), {
+      exitCode: 2, stdout: [], error: { code: 'INVALID_ARGUMENT', message: help },
+    }, argv.join(' '));
+  }
+});
+
+test('the executable accepts each command with the flags its rules allow', async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'sbx-test-')));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const [home, tree, runs, grants] = ['home', 'tree', 'runs', 'grants'].map((name) => join(directory, name));
+  await cp(join(project, 'test', 'fixtures', 'kiln'), tree, { recursive: true });
+  for (const path of [home, runs, grants]) await mkdir(path, { mode: 0o700 });
+  const invoke = (...args) => {
+    const result = spawnSync(process.execPath, [bin, ...args], {
+      cwd: tree, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home }, timeout: 20_000,
+    });
+    assert.ifError(result.error);
+    return result;
+  };
+  const accepted = (args, status, code) => {
+    const result = invoke(...args);
+    assert.equal(result.status, status, args.join(' ') + '\n' + result.stderr);
+    const data = JSON.parse(code ? result.stderr : result.stdout);
+    assert.equal(data.version, 1);
+    assert.equal(data.error?.code, code, args.join(' '));
+    return data;
+  };
+  assert.equal(accepted(['inventory', '--compose', 'compose.yaml', '--json'], 0).tree.root, tree);
+  assert.equal(accepted(['--tree', tree, 'plan', '--explain', '--compose', join(tree, 'compose.yaml')], 0).inventory.tree.root, tree);
+  accepted(['validate', '--json'], 0);
+  accepted(['init', '--tree', tree], 0);
+  accepted(['recipes', '--tree', tree, '--json'], 0);
+  assert.deepEqual(accepted(['ls', '--all', '--run-store', runs], 0).runs, []);
+  assert.deepEqual(accepted(['ls'], 0).runs, []);
+  assert.deepEqual(accepted(['gc', '--apply', '--docker-socket', join(directory, 'none.sock')], 0).candidates, []);
+  accepted(['check'], 2, 'RUN_NOT_FOUND');
+  accepted(['logins', 'a'.repeat(8), '--tree', tree], 2, 'RUN_NOT_FOUND');
+  accepted(['logs', 'a'.repeat(8)], 2, 'RUN_NOT_FOUND');
+  accepted(['down', '--docker-socket', join(directory, 'none.sock')], 2, 'RUN_NOT_FOUND');
+  accepted(['trust', 'check', '--grant-store', grants, '--compose', 'compose.yaml'], 2, 'TRUST_NOT_ENROLLED');
+  accepted(['trust', 'revoke', '--grant-store', grants], 2, 'TRUST_OPERATOR_REQUIRED');
+  accepted(['up', '--grant-store', grants, '--run-store', runs, '--seed=-7', '--compose', 'compose.yaml'], 2, 'TRUST_NOT_ENROLLED');
+  accepted(['plan', '--profile', 'absent'], 2, 'INVALID_PROFILE');
+  const unknown = invoke('plan', '--frobnicate');
+  assert.deepEqual([unknown.status, unknown.stdout], [2, '']);
+  assert.deepEqual(JSON.parse(unknown.stderr), { version: 1, error: { code: 'INVALID_ARGUMENT', message: help } });
+  assert.equal(invoke().stdout, help + '\n');
+});
+
+test('a command registered in a fresh registry is dispatched without changing the dispatcher', async () => {
+  const registry = createCommandRegistry();
+  const seen = [];
+  registry.register({
+    type: 'greet',
+    usage: ['greet <name> [--loud] [--times <number>]'],
+    options: { loud: flag, times: text },
+    positionals: { min: 1 },
+    validate: ({ times }) => times === undefined || /^\d+$/.test(times),
+    execute({ values, positionals: [name], launcher, print }) {
+      seen.push(launcher);
+      if (name === 'nobody') throw new DiscoveryError('NOBODY', 'There is nobody to greet.');
+      if (name === 'crash') throw new Error('private detail');
+      if (name === 'stall') throw new RunError('STALLED', 'The greeting stalled.', { step: 'wave' });
+      if (name === 'early') return void print({ early: true });
+      return { greeting: (values.loud ? 'HELLO ' : 'hello ') + name, times: Number(values.times ?? 1) };
+    },
+    exitCode: (result) => (result?.times > 2 ? 1 : 0),
+    failure: { code: 'GREET_FAILED', message: 'Could not greet.' },
+  });
+  registry.register({ type: 'shrug', usage: ['shrug'], options: {}, execute() { throw new Error('private detail'); } });
+  assert.match(usageText(registry), /^Usage:\n  sbx greet <name> \[--loud\] \[--times <number>\]\n  sbx shrug\n\nGrant store/);
+  const usage = usageText(registry);
+  const invalid = { exitCode: 2, stdout: [], error: { code: 'INVALID_ARGUMENT', message: usage } };
+
+  assert.deepEqual(await run(registry, 'greet', 'ada', '--loud', '--json'), {
+    exitCode: 0, stdout: [JSON.stringify({ greeting: 'HELLO ada', times: 1 }, null, 2)], error: undefined,
+  });
+  assert.deepEqual(seen, [bin]);
+  assert.equal((await run(registry, '--times', '3', 'greet', 'ada')).exitCode, 1);
+  assert.deepEqual(await run(registry, 'greet', 'early'), { exitCode: 0, stdout: ['{\n  "early": true\n}'], error: undefined });
+  for (const argv of [['greet'], ['greet', 'ada', 'bob'], ['greet', 'ada', '--times', 'x'], ['greet', 'ada', '--times', ''],
+    ['greet', 'ada', '--tree', '.'], ['shrug', '--loud'], ['plan']]) {
+    assert.deepEqual(await run(registry, ...argv), invalid, argv.join(' '));
+  }
+  assert.deepEqual(await run(registry, 'greet', 'nobody'), {
+    exitCode: 2, stdout: [], error: { code: 'NOBODY', message: 'There is nobody to greet.' },
+  });
+  assert.deepEqual(await run(registry, 'greet', 'stall'), {
+    exitCode: 1, stdout: [], error: { code: 'STALLED', message: 'The greeting stalled.', step: 'wave' },
+  });
+  assert.deepEqual(await run(registry, 'greet', 'crash'), {
+    exitCode: 1, stdout: [], error: { code: 'GREET_FAILED', message: 'Could not greet.' },
+  });
+  assert.deepEqual((await run(registry, 'shrug')).error, { code: 'PLAN_FAILED', message: 'Could not complete plan compilation.' });
+});
