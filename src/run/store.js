@@ -160,6 +160,7 @@ export async function openRunStore(input, { initialize = false, create = false, 
   return {
     id: storeId,
     logPath: (id) => base(id) + '.log',
+    eventsPath: (id) => base(id) + '.events.jsonl',
     workPath: (id) => base(id) + '.work',
     async saveIdentities(id, identities) {
       const target = await identitiesPath(id);
