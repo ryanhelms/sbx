@@ -1,0 +1,1136 @@
+{
+  "lamp": [
+    {
+      "method": "GET",
+      "path": "/v1.48/info"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/images/busybox:1.37/json"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/networks/create",
+      "body": {
+        "Name": "workbench-run-<uuid-1>-<uuid-2>",
+        "Driver": "bridge",
+        "EnableIPv6": false,
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-2>"
+        },
+        "Options": {
+          "com.docker.network.bridge.host_binding_ipv4": "127.0.0.1",
+          "com.docker.network.bridge.gateway_mode_ipv4": "nat"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/create?name=workbench-run-<uuid-1>-<uuid-5>",
+      "body": {
+        "Image": "sha256:3fbbca8658616d6d6a62cb92df7594e28967f1a9ef361b4bd2541aeb65db49a8",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-5>"
+        },
+        "Env": [],
+        "Healthcheck": {
+          "Test": [
+            "NONE"
+          ]
+        },
+        "ExposedPorts": {},
+        "HostConfig": {
+          "NetworkMode": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+          "PortBindings": {},
+          "Mounts": []
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049": {
+              "NetworkID": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+              "Aliases": [
+                "lamp"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9/start"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9/stop?t=3"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/containers/858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    }
+  ],
+  "kiln": [
+    {
+      "method": "GET",
+      "path": "/v1.48/info"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/images/node:24-alpine/json"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/images/redis:alpine/json"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/networks/create",
+      "body": {
+        "Name": "workbench-run-<uuid-1>-<uuid-2>",
+        "Driver": "bridge",
+        "EnableIPv6": false,
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-2>"
+        },
+        "Options": {
+          "com.docker.network.bridge.host_binding_ipv4": "127.0.0.1",
+          "com.docker.network.bridge.gateway_mode_ipv4": "nat"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/create?name=workbench-run-<uuid-1>-<uuid-5>",
+      "body": {
+        "Image": "sha256:8c0165dbe6d9801aa02966d5072954399d3075c8aadf2fad5d095e83799e650c",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-5>"
+        },
+        "Cmd": [
+          "node",
+          "-e",
+          "const http = require('node:http');\nconst net = require('node:net');\nhttp.createServer((_request, response) => {\n  const cache = net.connect(6379, process.env.CACHE_HOST);\n  cache.setTimeout(1000, () => cache.destroy(new Error('cache timeout')));\n  cache.once('connect', () => cache.write('PING\\r\\n'));\n  cache.once('data', (data) => {\n    cache.end();\n    const ready = data.toString().startsWith('+PONG');\n    response.writeHead(ready ? 200 : 503).end(ready ? 'kiln ready' : 'cache unavailable');\n  });\n  cache.once('error', () => response.writeHead(503).end('cache unavailable'));\n}).listen(8090, '0.0.0.0');\n"
+        ],
+        "Env": [
+          "CACHE_HOST=glaze",
+          "BATCH_SIZE=8",
+          "METRICS=false"
+        ],
+        "Healthcheck": {
+          "Test": [
+            "NONE"
+          ]
+        },
+        "ExposedPorts": {
+          "8090/tcp": {}
+        },
+        "HostConfig": {
+          "NetworkMode": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+          "PortBindings": {
+            "8090/tcp": [
+              {
+                "HostIp": "127.0.0.1",
+                "HostPort": ""
+              }
+            ]
+          },
+          "Mounts": []
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049": {
+              "NetworkID": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+              "Aliases": [
+                "kiln"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9/start"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/volumes/create",
+      "body": {
+        "Name": "workbench-run-<uuid-1>-<uuid-6>",
+        "Driver": "local",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-6>"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/create?name=workbench-run-<uuid-1>-<uuid-7>",
+      "body": {
+        "Image": "sha256:60bf1752561c4ac1dbcd036a1e395409766a02d8d60e2e92aed14d458395241a",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-7>"
+        },
+        "Env": [],
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "redis-cli",
+            "ping"
+          ],
+          "Interval": 1000000000,
+          "Timeout": 1000000000
+        },
+        "ExposedPorts": {},
+        "HostConfig": {
+          "NetworkMode": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+          "PortBindings": {},
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "workbench-run-<uuid-1>-<uuid-6>",
+              "Target": "/data",
+              "ReadOnly": false,
+              "VolumeOptions": {
+                "NoCopy": false
+              }
+            }
+          ]
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049": {
+              "NetworkID": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+              "Aliases": [
+                "glaze"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325/start"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325/stop?t=3"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/containers/303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9/stop?t=3"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/containers/858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    }
+  ],
+  "press": [
+    {
+      "method": "GET",
+      "path": "/v1.48/info"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/images/example.invalid/press:2/json"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/images/example.invalid/dryer:1/json"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/images/example.invalid/folder:1/json"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/images/example.invalid/stitcher:3/json"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/images/example.invalid/ledger:9/json"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/networks/create",
+      "body": {
+        "Name": "workbench-run-<uuid-1>-<uuid-2>",
+        "Driver": "bridge",
+        "EnableIPv6": false,
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-2>"
+        },
+        "Options": {
+          "com.docker.network.bridge.host_binding_ipv4": "127.0.0.1",
+          "com.docker.network.bridge.gateway_mode_ipv4": "nat"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/volumes/create",
+      "body": {
+        "Name": "workbench-run-<uuid-1>-<uuid-5>",
+        "Driver": "local",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-5>"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-5>"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/volumes/create",
+      "body": {
+        "Name": "workbench-run-<uuid-1>-<uuid-6>",
+        "Driver": "local",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-6>"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/volumes/create",
+      "body": {
+        "Name": "workbench-run-<uuid-1>-<uuid-7>",
+        "Driver": "local",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-7>"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-7>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-5>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-7>"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/create?name=workbench-run-<uuid-1>-<uuid-8>",
+      "body": {
+        "Image": "sha256:6e40ae31ca2cd04119f8b0b26fad90e80e62f4c846fb766ee7aba2482a367d52",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-8>"
+        },
+        "Cmd": [
+          "press",
+          "--roll",
+          "4"
+        ],
+        "Entrypoint": [
+          "/sbin/tini",
+          "--"
+        ],
+        "Env": [
+          "INK=black",
+          "SHEETS=12",
+          "PROOF=true"
+        ],
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "press",
+            "status"
+          ],
+          "Interval": 90000000000,
+          "Timeout": 2500000000,
+          "StartPeriod": 10000000000,
+          "StartInterval": 250000000,
+          "Retries": 7
+        },
+        "ExposedPorts": {
+          "7400/tcp": {},
+          "7401/udp": {}
+        },
+        "HostConfig": {
+          "NetworkMode": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+          "PortBindings": {
+            "7400/tcp": [
+              {
+                "HostIp": "127.0.0.1",
+                "HostPort": ""
+              }
+            ],
+            "7401/udp": [
+              {
+                "HostIp": "127.0.0.1",
+                "HostPort": ""
+              }
+            ]
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "workbench-run-<uuid-1>-<uuid-5>",
+              "Target": "/var/paper",
+              "ReadOnly": false,
+              "VolumeOptions": {
+                "NoCopy": false
+              }
+            },
+            {
+              "Type": "volume",
+              "Source": "workbench-run-<uuid-1>-<uuid-6>",
+              "Target": "/plates",
+              "ReadOnly": true,
+              "VolumeOptions": {
+                "NoCopy": true
+              }
+            },
+            {
+              "Type": "volume",
+              "Source": "workbench-run-<uuid-1>-<uuid-7>",
+              "Target": "/var/cache/press",
+              "ReadOnly": false,
+              "VolumeOptions": {
+                "NoCopy": false
+              }
+            }
+          ]
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049": {
+              "NetworkID": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+              "Aliases": [
+                "press"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9/start"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/create?name=workbench-run-<uuid-1>-<uuid-9>",
+      "body": {
+        "Image": "sha256:223121be4f4c54b61be15689b01ed50719b19b835048ecc28e7f4e25afc2e218",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-9>"
+        },
+        "Env": [
+          "HEAT=low"
+        ],
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "dryer",
+            "ready",
+            "--quiet"
+          ],
+          "Interval": 1000000000,
+          "Timeout": 1000000000,
+          "Retries": 3
+        },
+        "ExposedPorts": {},
+        "HostConfig": {
+          "NetworkMode": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+          "PortBindings": {},
+          "Mounts": []
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049": {
+              "NetworkID": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+              "Aliases": [
+                "dryer"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325/start"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/create?name=workbench-run-<uuid-1>-<uuid-10>",
+      "body": {
+        "Image": "sha256:50a45b7466ec0b57598c7bc5eb4c8446ee7529f892f1d014510e3bdc8ad7fca0",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-10>"
+        },
+        "Env": [],
+        "Healthcheck": {
+          "Test": [
+            "NONE"
+          ]
+        },
+        "ExposedPorts": {},
+        "HostConfig": {
+          "NetworkMode": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+          "PortBindings": {},
+          "Mounts": []
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049": {
+              "NetworkID": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+              "Aliases": [
+                "folder"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc/start"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/volumes/create",
+      "body": {
+        "Name": "workbench-run-<uuid-1>-<uuid-11>",
+        "Driver": "local",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-11>"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-11>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-11>"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/create?name=workbench-run-<uuid-1>-<uuid-12>",
+      "body": {
+        "Image": "sha256:8df18d5aacf8d8ba394f0fb17d96609fd5755b80249e48d0cf5ac8dea4554197",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-12>"
+        },
+        "Cmd": [
+          "stitch",
+          "dryer:80",
+          "7500"
+        ],
+        "Env": [
+          "THREAD=waxed"
+        ],
+        "Healthcheck": {
+          "Test": [
+            "NONE"
+          ]
+        },
+        "ExposedPorts": {
+          "7500/tcp": {}
+        },
+        "HostConfig": {
+          "NetworkMode": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+          "PortBindings": {
+            "7500/tcp": [
+              {
+                "HostIp": "127.0.0.1",
+                "HostPort": ""
+              }
+            ]
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "workbench-run-<uuid-1>-<uuid-11>",
+              "Target": "/spool",
+              "ReadOnly": true,
+              "VolumeOptions": {
+                "NoCopy": false
+              }
+            }
+          ]
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049": {
+              "NetworkID": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+              "Aliases": [
+                "stitcher",
+                "bindery"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a/start"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/volumes/create",
+      "body": {
+        "Name": "workbench-run-<uuid-1>-<uuid-13>",
+        "Driver": "local",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-13>"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-13>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-13>"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/create?name=workbench-run-<uuid-1>-<uuid-14>",
+      "body": {
+        "Image": "sha256:4c1c7e98a9333aed23e1a65c0734047b00022f6dbf06237d31dc65dd5f3048e4",
+        "Labels": {
+          "io.sandbox.store": "<uuid-3>",
+          "io.sandbox.run": "<uuid-1>",
+          "io.sandbox.generation": "<uuid-4>",
+          "io.sandbox.object": "<uuid-14>"
+        },
+        "Env": [
+          "LEDGER_KEY=<generated>"
+        ],
+        "Healthcheck": {
+          "Test": [
+            "NONE"
+          ]
+        },
+        "ExposedPorts": {},
+        "HostConfig": {
+          "NetworkMode": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+          "PortBindings": {},
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "workbench-run-<uuid-1>-<uuid-13>",
+              "Target": "/ledger",
+              "ReadOnly": false,
+              "VolumeOptions": {
+                "NoCopy": false
+              }
+            }
+          ]
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049": {
+              "NetworkID": "ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049",
+              "Aliases": [
+                "ledger"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec/start"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec/stop?t=3"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec\"]}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/containers/620c70883fa810fbf8cdb706bb46221fd6b7912035b7c36f2b016c3fad9f85ec"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-13>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-13>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-13>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a/stop?t=3"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a\"]}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/containers/9ea70967f3962031391feb042c81656548993167c4f064680cab48331807d95a"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-11>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-11>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-11>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc/stop?t=3"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc\"]}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/containers/c5f5cec0b1afa80813447cff23d2564c3dcc84c8445f5ac061d53204e04e27cc"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325/stop?t=3"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325\"]}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/containers/303e55798e9d33606722e591ef71c2dd2f3c6e0cf528cc62d6a7290df3df3325"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1.48/containers/858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9/stop?t=3"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/containers/json?all=1&filters={\"id\":[\"858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9\"]}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/containers/858d4ce71a43b2884e289ad7082e97405dfeb501570bf98395ec9d163b216ec9"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-7>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-7>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-7>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-6>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-5>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-5>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/volumes/workbench-run-<uuid-1>-<uuid-5>"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "GET",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1.48/networks/ad3943fa93d3826e9f1fecba58c19282696e480232cc25731d7e74b0f280d049"
+    }
+  ]
+}

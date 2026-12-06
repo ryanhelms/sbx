@@ -155,11 +155,12 @@ const objects = [];
 const engine = {
   async identify() { return identity; },
   async inspect(_kind, id) { return objects.find((object) => object.id === id); },
-  async create(kind, { labels }) {
+  async plan(requests) { return requests; },
+  async create({ kind, marks: labels }) {
     const id = randomBytes(32).toString('hex');
-    objects.push({ id, kind, labels });
+    objects.push({ id, kind: kind === 'workload' ? 'container' : kind, labels });
     await writeFile(proof, JSON.stringify(objects));
-    if (kind === 'container') process.exit(43);
+    if (kind === 'workload') process.exit(43);
     return { id };
   },
 };
@@ -270,9 +271,9 @@ test('CLI GC preview works on a private store without a manifest or an engine', 
 test('a refused create leaves nothing pending, so the run can be fully cleaned up', async (t) => {
   const f = await fixture(t);
   const create = f.engine.create.bind(f.engine);
-  f.engine.create = async (kind, options) => {
-    if (kind === 'volume') throw Object.assign(new RunError('ENGINE_OPERATION', 'Refused'), { refused: true });
-    return create(kind, options);
+  f.engine.create = async (intent) => {
+    if (intent.kind === 'volume') throw Object.assign(new RunError('ENGINE_OPERATION', 'Refused'), { refused: true });
+    return create(intent);
   };
   const failure = await begin(f, async ({ run }) => {
     await run.create('network', 'bridge');
@@ -309,7 +310,8 @@ test('the Docker backend marks a client refusal, and no other failure, as creati
   for (const [code, refused] of [[400, true], [409, true], [500, false]]) {
     status = code;
     const engine = dockerBackend(socket);
-    await assert.rejects(engine.create('volume', { name, labels: {} }),
+    const [intent] = await engine.plan([{ kind: 'volume', name, marks: {} }]);
+    await assert.rejects(engine.create(intent),
       (error) => error.code === 'ENGINE_OPERATION' && error.refused === refused);
     engine.close();
   }
@@ -633,6 +635,48 @@ test('CLI down and gc clean up from the journal: a record from before this chang
   assert.equal(journaled.status, 0, journaled.stderr);
   assert.deepEqual(JSON.parse(journaled.stdout).record.resources.map(({ state }) => state), ['removed']);
   assert.deepEqual(removed(), ['DELETE /v1.48/networks/' + resource.id]);
+});
+
+test('a record journaled before engines planned intents still cleans up, by exact ID and by marks', async (t) => {
+  const f = await fixture(t, '', false);
+  const run = { id: '11111111-1111-4111-8111-111111111111', storeId: '22222222-2222-4222-8222-222222222222',
+    generation: '33333333-3333-4333-8333-333333333333' };
+  const token = (digit) => `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+  const named = (resource) => ({ ...resource, name: `workbench-run-${run.id}-${resource.token}` });
+  // The record as the previous launcher wrote it, field for field: no intent, and a network called "bridge".
+  const old = {
+    version: 1, id: run.id, storeId: run.storeId, generation: run.generation, tree: f.tree, revision: null, createdAt: now,
+    expiresAt: null, expireWhenTreeVanishes: false, status: 'unknown', engine: 'fake:engine-one',
+    resources: [
+      named({ kind: 'network', logical: 'bridge', token: token('4'), state: 'recorded', id: 'ab'.repeat(32) }),
+      named({ kind: 'volume', logical: 'paper', token: token('5'), state: 'recorded', id: 'cd'.repeat(32), stamp: '2026-01-01T00:00:00Z' }),
+      named({ kind: 'container', logical: 'lamp', token: token('6'), state: 'recorded', id: 'ef'.repeat(32) }),
+      // A create whose reply never arrived, journaled in the old shape.
+      named({ kind: 'container', logical: 'moth', token: token('7'), state: 'intent' }),
+    ],
+    processes: [],
+  };
+  await writeFile(join(f.store, '.store.json'),
+    JSON.stringify({ version: 1, id: run.storeId, directory: await ownedDirectory(f.store, 'RUN_STORE') }), { mode: 0o600 });
+  await writeFile(join(f.store, run.id + '.json'), JSON.stringify(old), { mode: 0o600 });
+  await writeFile(join(f.store, run.id + '.lock'), '', { mode: 0o600 });
+  const lost = '12'.repeat(32);
+  for (const { kind, id = lost, stamp, ...resource } of old.resources) {
+    f.engine.objects.set(id, { kind, id, labels: marks(run, resource), ...(stamp && { stamp }), running: kind === 'container', active: kind === 'container' });
+  }
+  const foreign = { kind: 'container', id: '99'.repeat(32), labels: { ...marks(run, { token: token('8') }) } };
+  f.engine.objects.set(foreign.id, foreign);
+
+  const { record, issues } = await down(f, run.id);
+  assert.deepEqual(issues, []);
+  assert.equal(record.status, 'stopped');
+  assert.deepEqual(record.resources.map(({ id, state, intent }) => [id, state, intent]),
+    [...old.resources.slice(0, 3).map(({ id }) => [id, 'removed', undefined]), [lost, 'removed', undefined]]);
+  // The lost create is adopted from its marks and removed first. The rest go in reverse, each by exact ID.
+  assert.deepEqual(removals(f.engine), [lost, ...old.resources.slice(0, 3).map(({ id }) => id).toReversed()]);
+  assert.deepEqual([...f.engine.objects.keys()], [foreign.id]);
+  assert.deepEqual(f.engine.calls.filter((call) => call?.[0] === 'find'), [['find', 'container']]);
+  assert.ok(!f.engine.calls.includes('plan'));
 });
 
 test('the Docker backend finds by label and checks every mark of each result itself', async (t) => {

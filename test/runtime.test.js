@@ -430,11 +430,12 @@ test('reports stale evidence as unknown and an absent owned resource as degraded
   const engine = {
     identify: async () => 'fictional-engine',
     image: async () => ({ id: 'fictional-image', volumes: [] }),
-    async create(kind, { labels }) {
+    plan: async (requests) => requests,
+    async create({ kind, marks: labels }) {
       const id = kind + '-identity';
-      const item = { id, labels, running: kind === 'container' };
+      const item = { id, labels, running: kind === 'workload' };
       objects.set(id, item);
-      if (kind === 'container') resource = id;
+      if (kind === 'workload') resource = id;
       return { id };
     },
     inspect: async (_kind, id) => objects.get(id) ?? null,

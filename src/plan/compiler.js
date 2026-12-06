@@ -6,6 +6,7 @@ import { inventoryVersion } from '../inventory.js';
 import { loadRecipes } from '../recipes/index.js';
 import { readTree } from '../tree.js';
 import { apiVersion, defaultConfig, fail, readOverlay } from './config.js';
+import { compileEngineOptions } from './engines.js';
 import { classifyEnvironment, coverEnvFiles, makeEnvironmentRules } from './environment.js';
 import { checkGraph, runnable } from './graph.js';
 import {
@@ -90,6 +91,7 @@ export async function compilePlan({
   }
   const workloads = [...plans.values()];
   if (draft && issues.length) return { inventory, defaults, issues };
+  const warnings = await compileEngineOptions(plans, config);
   await compileListeners(listeners, config, values, workspace.root);
   compileWorkloadValues(plans, values);
   compileOutputs(plans, values);
@@ -111,7 +113,7 @@ export async function compilePlan({
       expireWhenTreeVanishes: config.data.instance?.expireWhenTreeVanishes,
       listeners: [...listeners.values()],
     },
-    routes, checks, jobs, ...(identities.length && { identities }),
+    routes, checks, jobs, ...(identities.length && { identities }), ...(warnings.length && { warnings }),
   };
   return { ...plan, capabilities: capabilities(plan) };
 }

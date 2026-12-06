@@ -1,6 +1,8 @@
+import Ajv from 'ajv';
 import manifest from '../../package.json' with { type: 'json' };
 import { DiscoveryError } from '../errors.js';
 import { createRegistry } from '../providers/registry.js';
+import { dockerEngineOptions } from './docker-intents.js';
 import { dockerBackend } from './docker.js';
 import { processAdapter } from './processes.js';
 
@@ -13,6 +15,9 @@ import { processAdapter } from './processes.js';
  * - Publish endpoints on 127.0.0.1 only.
  * - Pin the engine identity, and refuse a different engine during a run.
  * - Refuse privileged mode, host networking and host mounts.
+ * - Take neutral resource requests. No request names an engine's own object, driver or option, except
+ *   under `engineOptions`, which the engine checks against its own allow-list.
+ * - `plan` reaches nothing. `create` makes exactly what an intent says, or refuses it.
  * - After a crash, `inspect` and `remove` work from the journal alone.
  * - `exec`, `logs`, `state`, `start` and `remove` confirm `expected` against the live object
  *   themselves. The core may call them outside the journal's queue, so the caller's earlier
@@ -23,12 +28,66 @@ import { processAdapter } from './processes.js';
  * @property {string} [stamp] Creation stamp, where the engine has one.
  * @property {Record<string, string>} labels Ownership marks.
  *
+ * What the core asks an engine for. Every request carries the run-scoped `name` of the object and
+ * its ownership `marks`, which the engine attaches so that `inspect` and `find` return them as `labels`.
+ *
+ * @typedef {object} NetworkRequest The private network of one run. Workloads on it reach each other by alias.
+ * @property {'network'} kind
+ * @property {string} name
+ * @property {Record<string, string>} marks
+ *
+ * @typedef {object} VolumeRequest Storage that lives and dies with the run.
+ * @property {'volume'} kind
+ * @property {string} name
+ * @property {Record<string, string>} marks
+ *
+ * @typedef {object} EndpointRequest A workload port reachable from this machine.
+ * @property {number} target The port inside the workload.
+ * @property {'tcp' | 'udp'} protocol
+ * @property {'127.0.0.1'} host Any other address is refused.
+ * @property {'auto' | number} port The loopback port: chosen by the engine, or the one sbx chose.
+ *
+ * @typedef {object} HealthRequest A command the engine runs inside the workload. Times are in nanoseconds.
+ * @property {string[]} argv
+ * @property {number} [interval]
+ * @property {number} [timeout]
+ * @property {number} [startPeriod]
+ * @property {number} [startInterval]
+ * @property {number} [retries]
+ *
+ * @typedef {object} WorkloadRequest One workload from a local image.
+ * @property {'workload'} kind
+ * @property {string} name
+ * @property {Record<string, string>} marks
+ * @property {string} image The exact ID that `image()` returned.
+ * @property {string[]} [argv]
+ * @property {string[]} [entrypoint]
+ * @property {Record<string, string>} [env]
+ * @property {{id: string, aliases: string[]}} network The exact ID of the run's network, and this workload's names on it.
+ * @property {Array<{volume: string, target: string, readOnly?: boolean, noCopy?: boolean}>} [mounts] Run volumes by exact ID.
+ * @property {EndpointRequest[]} [endpoints]
+ * @property {HealthRequest} [health]
+ * @property {object} [engineOptions] The plan's `engineOptions.<type>` for this engine. Checked by the engine's own schema.
+ *
+ * @typedef {NetworkRequest | VolumeRequest | WorkloadRequest} ResourceRequest
+ *
+ * @typedef {object} Intent What an engine will create for one request, in the engine's own terms. It is
+ *   plain JSON data. The same request gives the same intent. The journal stores it before `create` runs.
+ * @property {string} engine The provider type.
+ * @property {'network' | 'volume' | 'workload'} kind
+ * @property {string} name
+ * @property {string[]} [sealed] Dotted paths in the intent that hold run values, such as the environment.
+ *   The journal keeps a SHA-256 digest of each in place of the value.
+ *
  * @typedef {object} ContainerRuntime Opened by a provider whose `workloads` is 'container'.
  * @property {string} type
  * @property {() => string[]} capabilities Items from `runtimeCapabilities`.
  * @property {() => Promise<string>} identify Engine identity as `<type>:<id>`, pinned in the journal.
  * @property {(reference: string) => Promise<{id: string, volumes: string[]}>} image
- * @property {(kind: string, request: {name: string, labels: object, options: object}) => Promise<{id: string, stamp?: string}>} create
+ * @property {(requests: ResourceRequest[]) => Promise<Intent[]>} plan One intent for each request, in order.
+ *   It creates nothing, and refuses a request it cannot keep safely.
+ * @property {(intent: Intent) => Promise<{id: string, stamp?: string}>} create Creates exactly the intent.
+ *   An error with `refused: true` means nothing was created.
  * @property {(kind: string, id: string) => Promise<object | null>} inspect `null` when absent.
  * @property {(id: string, expected: Expected) => Promise<object[]>} start Returns loopback publications.
  * @property {(id: string, expected: Expected) => Promise<{running: boolean, exitCode: number, health?: string}>} state
@@ -56,6 +115,8 @@ import { processAdapter } from './processes.js';
  * @property {object} [settings] JSON Schema for the options of an instance of this type. No options when absent.
  * @property {string[]} [locations] Options that say where the engine is. Only machine or private settings set them.
  *   Each must name something on this machine. A value that reads as a remote address is refused.
+ * @property {object} [engineOptions] JSON Schema for a workload's `engineOptions.<type>` in the overlay. It is an
+ *   allow-list: it must not hold a way to weaken a rule above. A type without one takes no engine options.
  * @property {(settings?: object) => ContainerRuntime | ProcessRuntime} open
  */
 
@@ -65,7 +126,7 @@ export const runtimeCapabilities = Object.freeze([
 
 /** Methods an opened runtime must have, by the kind of workload it runs. */
 export const runtimeMethods = Object.freeze({
-  container: Object.freeze(['identify', 'create', 'inspect', 'remove']),
+  container: Object.freeze(['identify', 'plan', 'create', 'inspect', 'remove']),
   native: Object.freeze(['start', 'inspect', 'stop', 'forget']),
 });
 
@@ -83,6 +144,7 @@ runtimeProviders.register({
     properties: { socket: { type: 'string', pattern: '^/[^\\u0000]*$' } },
   },
   locations: ['socket'],
+  engineOptions: dockerEngineOptions,
   open: ({ socket } = {}) => ({ type: 'docker', capabilities: () => [...dockerCapabilities], ...dockerBackend(socket) }),
 });
 
@@ -90,6 +152,18 @@ runtimeProviders.register({
   type: 'native', version: builtinVersion, workloads: 'native', capabilities: ['processes'],
   open: () => ({ type: 'native', capabilities: () => ['processes'], ...processAdapter() }),
 });
+
+const optionSchemas = new WeakMap();
+const ajv = new Ajv({ allErrors: true, ownProperties: true, strict: true, strictRequired: false, strictTypes: false });
+
+/** Checks a workload's `engineOptions.<type>` against the schema that provider type owns. Null when they fit. */
+export function engineOptionErrors(provider, options) {
+  if (!optionSchemas.has(provider)) {
+    optionSchemas.set(provider, ajv.compile(provider.engineOptions ?? { type: 'object', additionalProperties: false }));
+  }
+  const check = optionSchemas.get(provider);
+  return check(options) ? null : check.errors;
+}
 
 // An instance is located when it says where its engine is. A type that needs no location, such
 // as native, is always located.

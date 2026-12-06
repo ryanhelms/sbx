@@ -31,8 +31,16 @@ runtimeConformance('podman', {
 separate commands would, and it closes each one. The image must already be local. With `listener`
 the suite also connects to the published port. Pass `workloads: 'native'` for a process provider.
 
-The suite drives the engine through the run journal, so every object carries the run's marks. It
-removes what it creates, also after a failed test. Run it against the in-memory `FakeEngine` from
+The suite asks for neutral resources only: a private network, a volume, and a workload with an
+image, a command, mounts and loopback endpoints. It drives the engine through `plan` and `create`,
+mostly by way of the run journal, so every object carries the run's marks. It
+removes what it creates, also after a failed test.
+
+An intent must be plain JSON, carry `engine`, `kind` and `name`, and be the same for the same
+request. `create` must work from the journal's JSON copy, make one object per intent and refuse an
+intent it did not plan. Pass `engineOptions` with options your engine accepts, and `unsafeOptions`
+with one sample for each rule its schema keeps. The suite checks that an unknown option and every
+unsafe sample are refused in `plan`, before a workload exists. Run it against the in-memory `FakeEngine` from
 `fakes.js` first. Then run it against a real engine:
 
 ```sh

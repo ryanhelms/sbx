@@ -3,12 +3,11 @@ import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isAbsolute } from 'node:path';
 import { DiscoveryError } from '../errors.js';
+import { checkIntent, fullId, objectName as volumeId, planIntent } from './docker-intents.js';
 import { RunError } from './errors.js';
 
 const api = '/v1.48';
 const maxResponse = 2 * 1024 * 1024;
-const fullId = /^[a-f0-9]{64}$/;
-const volumeId = /^workbench-run-[a-f0-9-]{36}-[a-f0-9-]{36}$/;
 const routes = { container: 'containers', volume: 'volumes', network: 'networks' };
 
 function objectPath(kind, id) {
@@ -175,6 +174,7 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
   }
 
   return {
+    type: 'docker',
     close: () => agent.destroy(),
     async identify() {
       if (identity !== undefined) return identity;
@@ -194,44 +194,24 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
       if (!/^sha256:[a-f0-9]{64}$/.test(value.Id) || value.Os !== 'linux') throw unexpected();
       return { id: value.Id, volumes: Object.keys(value.Config?.Volumes ?? {}) };
     },
-    async create(kind, { name, labels, options }) {
-      if (!volumeId.test(name)) throw unexpected();
+    // What `create` would send for each request. Nothing reaches the daemon here.
+    plan: async (requests) => requests.map(planIntent),
+    async create(intent) {
+      const { kind, name, body, platform } = checkIntent(intent);
       if (kind === 'network') {
-        const { value } = await apiRequest('POST', '/networks/create', {
-          Name: name, Driver: 'bridge', EnableIPv6: false, Labels: labels,
-          Options: {
-            'com.docker.network.bridge.host_binding_ipv4': '127.0.0.1',
-            'com.docker.network.bridge.gateway_mode_ipv4': 'nat',
-          },
-        }, [201]);
+        const { value } = await apiRequest('POST', '/networks/create', body, [201]);
         if (!fullId.test(value?.Id)) throw unexpected();
         return { id: value.Id };
       }
       if (kind === 'volume') {
-        const { value } = await apiRequest('POST', '/volumes/create', { Name: name, Driver: 'local', Labels: labels }, [201]);
+        const { value } = await apiRequest('POST', '/volumes/create', body, [201]);
         // A local volume's opaque key is returned as Name. Docker may return an existing volume
         // on collision, so retain its creation identity and independently verify all marks.
         if (value?.Name !== name || value.Driver !== 'local' || !value.CreatedAt) throw unexpected();
         return { id: value.Name, stamp: value.CreatedAt };
       }
-      if (kind !== 'container') throw unexpected();
-      const { image, command, entrypoint, environment, network, mounts, ports, aliases, healthcheck } = options;
-      const bindings = Object.fromEntries(ports.map(({ target, protocol }) => [
-        `${target}/${protocol}`, [{ HostIp: '127.0.0.1', HostPort: '' }],
-      ]));
-      const { value } = await apiRequest('POST', `/containers/create?name=${encodeURIComponent(name)}`, {
-        Image: image, Labels: labels, Cmd: command, Entrypoint: entrypoint, Env: environment,
-        Healthcheck: healthcheck ?? { Test: ['NONE'] },
-        ExposedPorts: Object.fromEntries(Object.keys(bindings).map((key) => [key, {}])),
-        HostConfig: {
-          NetworkMode: network, PortBindings: bindings,
-          Mounts: mounts.map(({ id, target, readOnly, noCopy }) => ({
-            Type: 'volume', Source: id, Target: target, ReadOnly: readOnly ?? false,
-            VolumeOptions: { NoCopy: noCopy ?? false },
-          })),
-        },
-        NetworkingConfig: { EndpointsConfig: { [network]: { NetworkID: network, Aliases: aliases } } },
-      }, [201]);
+      const query = `name=${encodeURIComponent(name)}` + (platform ? `&platform=${encodeURIComponent(platform)}` : '');
+      const { value } = await apiRequest('POST', `/containers/create?${query}`, body, [201]);
       if (!fullId.test(value?.Id)) throw unexpected();
       return { id: value.Id };
     },

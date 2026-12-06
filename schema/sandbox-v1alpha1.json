@@ -154,11 +154,18 @@
         "sensitive": { "type": "boolean" }
       }
     },
+    "engineOptions": {
+      "description": "Engine-only tuning for one workload, keyed by engine type, such as docker. Each engine type checks its own options against its own allow-list. Other engines ignore them.",
+      "type": "object", "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+      "additionalProperties": { "type": "object" }
+    },
     "service": {
       "type": "object", "additionalProperties": false,
       "properties": {
         "workload": { "$ref": "#/definitions/workload" },
         "run": { "enum": ["native", "container", "fake", "exclude"] },
+        "engineOptions": { "$ref": "#/definitions/engineOptions" },
         "reason": { "$ref": "#/definitions/text" },
         "replacement": { "$ref": "#/definitions/id" },
         "argv": { "$ref": "#/definitions/argv" },

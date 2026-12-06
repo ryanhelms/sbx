@@ -18,9 +18,9 @@ const codes = (issues) => issues.map(({ code }) => code);
 /** The methods each declared capability promises. */
 export const capabilityMethods = Object.freeze({
   processes: ['start', 'inspect', 'stop', 'forget'],
-  containers: ['create', 'inspect', 'start', 'remove'],
-  networks: ['create', 'inspect', 'remove'],
-  volumes: ['create', 'inspect', 'remove'],
+  containers: ['plan', 'create', 'inspect', 'start', 'remove'],
+  networks: ['plan', 'create', 'inspect', 'remove'],
+  volumes: ['plan', 'create', 'inspect', 'remove'],
   images: ['image'],
   publish: ['start'],
   exec: ['exec'],
@@ -77,6 +77,10 @@ function replacing(runtime, overrides) {
  * @param {string[]} [options.command] A long-lived command for that image.
  * @param {{command: string[], port: number}} [options.listener] A command that listens on a TCP
  *   port. With it the suite also connects: loopback must answer, and no other address may.
+ * @param {object} [options.engineOptions] Engine options this provider accepts for a workload. With them the
+ *   suite also starts a workload that carries them.
+ * @param {object[]} [options.unsafeOptions] Engine options this provider must refuse, one sample for each rule
+ *   its schema keeps: a privilege, a host namespace, a host path, a device, a wider publication, a label.
  * @param {string | boolean} [options.skip] Skips the whole suite, with a reason.
  * @param {number} [options.timeout] For each test, in milliseconds.
  */
@@ -101,7 +105,7 @@ function shape(runtime, workloads) {
 }
 
 function containerConformance(name, {
-  open, image = 'busybox:1.37', listener, skip = false, timeout = 60_000,
+  open, image = 'busybox:1.37', listener, skip = false, timeout = 60_000, engineOptions, unsafeOptions = [],
   command = ['sh', '-c', 'trap "exit 0" TERM; while :; do sleep 1; done'],
 }) {
   describe(`runtime conformance: ${name}`, { skip, timeout }, () => {
@@ -109,6 +113,9 @@ function containerConformance(name, {
     let has;
     // Every object the suite asks an engine for, so that a failed test still leaves nothing behind.
     const ledger = [];
+    // What each planned name was asked to be. An intent is the engine's own, so its marks are read from here.
+    const planned = new Map();
+    const journalKind = (kind) => (kind === 'workload' ? 'container' : kind);
 
     before(async () => { s = await stage(); });
     after(async () => {
@@ -133,27 +140,31 @@ function containerConformance(name, {
       t.after(() => opened.close?.());
       has ??= (capability) => opened.capabilities().includes(capability);
       return replacing(opened, {
-        async create(kind, request) {
-          const reply = await opened.create(kind, request);
-          ledger.push({ kind, id: reply.id, stamp: reply.stamp, labels: request.labels });
+        async plan(requests) {
+          for (const { kind, name, marks: labels } of requests) planned.set(name, { kind: journalKind(kind), labels });
+          return opened.plan(requests);
+        },
+        async create(intent) {
+          const reply = await opened.create(intent);
+          ledger.push({ ...planned.get(intent.name), id: reply.id, stamp: reply.stamp });
           return reply;
         },
       });
     }
 
-    async function containerOptions(engine, network, { ports = [], mounts = [], argv = command } = {}) {
+    // A neutral workload request: an image, a command, the run network and what else a test asks for.
+    async function workloadRequest(engine, network, { endpoints = [], mounts = [], argv = command, ...rest } = {}) {
       const reference = has('images') ? (await engine.image(image)).id : image;
-      return {
-        image: reference, command: argv, entrypoint: undefined, environment: [], network, mounts, ports,
-        aliases: ['lamp'], healthcheck: undefined,
-      };
+      return { image: reference, argv, env: {}, network: { id: network, aliases: ['lamp'] }, mounts, endpoints, ...rest };
     }
 
-    // The same logical names in every run: a network, an optional volume and one container.
+    const loopback = (target, port = 'auto') => ({ target, protocol: 'tcp', host: '127.0.0.1', port });
+
+    // The same logical names in every run: a private network, an optional volume and one workload.
     async function launch(run, engine, { volume = false, start = false, ...settings } = {}) {
-      const network = await run.create('network', 'bridge');
-      const mounts = volume && has('volumes') ? [{ id: await run.create('volume', 'scratch'), target: '/scratch' }] : [];
-      const container = await run.create('container', 'lamp', await containerOptions(engine, network, { mounts, ...settings }));
+      const network = await run.create('network', 'private');
+      const mounts = volume && has('volumes') ? [{ volume: await run.create('volume', 'scratch'), target: '/scratch' }] : [];
+      const container = await run.create('container', 'lamp', await workloadRequest(engine, network, { mounts, ...settings }));
       const publications = start ? await run.startContainer(container) : undefined;
       return { network, container, publications };
     }
@@ -177,12 +188,15 @@ function containerConformance(name, {
     }
 
     // An object that follows the run's name pattern and is not the run's: its marks are absent or wrong.
-    async function stranger(engine, record, kind, labels, options) {
+    async function stranger(engine, record, kind, labels, request) {
       const token = randomUUID();
       const labelsFor = typeof labels === 'function' ? labels(marks(record, { token })) : labels;
-      const reply = await engine.create(kind, { name: objectName(record, { token }), labels: labelsFor, options });
-      return { kind, id: reply.id, stamp: reply.stamp, labels: labelsFor };
+      const reply = await make(engine, { ...request, kind, name: objectName(record, { token }), marks: labelsFor });
+      return { kind: journalKind(kind), id: reply.id, stamp: reply.stamp, labels: labelsFor };
     }
+
+    // Both steps for one request, outside the journal.
+    const make = async (engine, request) => engine.create((await engine.plan([request]))[0]);
 
     const stale = (own) => ({ ...own, 'io.sandbox.generation': randomUUID() });
     const elsewhere = (own) => ({ ...own, 'io.sandbox.store': randomUUID() });
@@ -319,14 +333,14 @@ function containerConformance(name, {
       const network = await stranger(engine, record, 'network', elsewhere);
       const strangers = [bare, network,
         ...(has('volumes') ? [await stranger(engine, record, 'volume', stale)] : []),
-        await stranger(engine, record, 'container', stale, await containerOptions(engine, network.id))];
+        await stranger(engine, record, 'workload', stale, await workloadRequest(engine, network.id))];
       for (const { kind, id, stamp } of strangers) {
         const own = record.resources.find((resource) => resource.kind === kind);
         await assert.rejects(engine.remove(kind, id, { id, stamp, labels: marks(record, own) }), mismatch);
       }
 
       // A journal that points at the foreign object still removes nothing.
-      const lone = await s.begin(store, { engine }, ({ run }) => run.create('network', 'bridge'));
+      const lone = await s.begin(store, { engine }, ({ run }) => run.create('network', 'private'));
       const forged = await s.journal(store, lone.record.id);
       forged.resources[0].id = bare.id;
       await s.rewrite(store, forged);
@@ -347,22 +361,22 @@ function containerConformance(name, {
       const engine = await use(t);
       const store = await s.store();
       const { record, result: made } = await s.begin(store, { engine }, ({ run }) => launch(run, engine));
-      const base = await containerOptions(engine, made.network);
+      const base = await workloadRequest(engine, made.network);
       const created = ledger.length;
-      for (const options of [
-        { ...base, network: 'host' }, { ...base, network: 'bridge' },
-        { ...base, mounts: [{ id: '/etc', target: '/host' }] }, { ...base, mounts: [{ id: s.base, target: '/host' }] },
+      const elsewhere = (id) => ({ ...base.network, id });
+      for (const request of [
+        { ...base, network: elsewhere('host') }, { ...base, network: elsewhere('shared') },
+        { ...base, mounts: [{ volume: '/etc', target: '/host' }] }, { ...base, mounts: [{ volume: s.base, target: '/host' }] },
       ]) {
         const token = randomUUID();
-        await assert.rejects(engine.create('container', {
-          name: objectName(record, { token }), labels: marks(record, { token }), options,
-        }), JSON.stringify([options.network, options.mounts]));
+        const named = { ...request, kind: 'workload', name: objectName(record, { token }), marks: marks(record, { token }) };
+        await assert.rejects(make(engine, named), JSON.stringify([request.network, request.mounts]));
       }
       assert.equal(ledger.length, created, 'a refused request creates nothing');
       // The journal refuses the same request before any intent is written.
       await assert.rejects(s.begin(await s.store(), { engine }, async ({ run }) => {
-        await run.create('network', 'bridge');
-        await run.create('container', 'lamp', { ...base, network: 'host' });
+        await run.create('network', 'private');
+        await run.create('container', 'lamp', { ...base, network: elsewhere('host') });
       }), (error) => error.code === 'OWNERSHIP_MISMATCH' && error.issues.length === 0);
       assert.deepEqual((await s.down(store, record.id, { engine })).issues, []);
     });
@@ -373,7 +387,7 @@ function containerConformance(name, {
       const store = await s.store();
       const { record, result: made } = await s.begin(store, { engine }, ({ run }) => launch(run, engine, { start: true }));
       const expected = expectedFor(record, made.container);
-      const other = await stranger(engine, record, 'container', stale, await containerOptions(engine, made.network));
+      const other = await stranger(engine, record, 'workload', stale, await workloadRequest(engine, made.network));
       await engine.start(other.id, other);
 
       assert.equal((await engine.exec(made.container, expected, ['true'])).code, 0);
@@ -384,12 +398,12 @@ function containerConformance(name, {
 
       // The recorded container is removed and another one takes its place. The old ID opens nothing.
       await engine.remove('container', made.container, expected);
-      const replacement = await stranger(engine, record, 'container', (own) => own, await containerOptions(engine, made.network));
+      const replacement = await stranger(engine, record, 'workload', (own) => own, await workloadRequest(engine, made.network));
       await engine.start(replacement.id, replacement);
       await assert.rejects(engine.exec(made.container, expected, ['true']), mismatch);
       await assert.rejects(engine.exec(replacement.id, expected, ['true']), mismatch);
       // A container that never started runs nothing either.
-      const idle = await stranger(engine, record, 'container', (own) => own, await containerOptions(engine, made.network));
+      const idle = await stranger(engine, record, 'workload', (own) => own, await workloadRequest(engine, made.network));
       await assert.rejects(engine.exec(idle.id, idle, ['true']), mismatch);
 
       for (const item of [other, replacement, idle]) await engine.remove('container', item.id, item);
@@ -402,15 +416,17 @@ function containerConformance(name, {
       const store = await s.store();
       const target = listener?.port ?? 8093;
       const { record, result: made } = await s.begin(store, { engine }, async ({ run }) => {
-        const first = await launch(run, engine, { start: true, ports: [{ target, protocol: 'tcp' }], argv: listener?.command });
-        // A request for every interface is either refused or still bound to loopback.
-        const wide = [{ target, protocol: 'tcp', bind: '0.0.0.0', host: '0.0.0.0', hostIp: '0.0.0.0', published: target }];
-        let second = [];
-        try {
-          const id = await run.create('container', 'moth', await containerOptions(engine, first.network, { ports: wide }));
-          second = await run.startContainer(id);
-        } catch (error) {
-          assert.ok(error.code, 'a refusal carries a code');
+        const first = await launch(run, engine, { start: true, endpoints: [loopback(target)], argv: listener?.command });
+        // A request for every interface, or for another address, is either refused or still bound to loopback.
+        const second = [];
+        for (const host of ['0.0.0.0', '::', '192.0.2.1']) {
+          const wide = [{ ...loopback(target, target), host }];
+          try {
+            const id = await run.create('container', 'moth', await workloadRequest(engine, first.network, { endpoints: wide }));
+            second.push(...await run.startContainer(id));
+          } catch (error) {
+            assert.ok(error.code, 'a refusal carries a code');
+          }
         }
         return { ...first, second };
       });
@@ -441,6 +457,126 @@ function containerConformance(name, {
       await absent(engine, record.resources);
     });
 
+    // One request of each kind for a run, with the marks the journal would give it.
+    async function requestsFor(engine, record, network) {
+      const named = (kind, request) => {
+        const token = randomUUID();
+        return { ...request, kind, name: objectName(record, { token }), marks: marks(record, { token }) };
+      };
+      return [named('network'), ...(has('volumes') ? [named('volume')] : []),
+        named('workload', await workloadRequest(engine, network, {
+          env: { LAMP: 'lit' }, endpoints: has('publish') ? [loopback(8093)] : [],
+        }))];
+    }
+
+    it('plans an intent that is plain data, stable for one request, and creates nothing', async (t) => {
+      const engine = await use(t);
+      const store = await s.store();
+      const { record, result: made } = await s.begin(store, { engine }, ({ run }) => launch(run, engine));
+      const requests = await requestsFor(engine, record, made.network);
+      const created = ledger.length;
+      const intents = await engine.plan(requests);
+      assert.equal(intents.length, requests.length);
+      for (const [index, intent] of intents.entries()) {
+        const request = requests[index];
+        assert.deepEqual([intent.engine, intent.kind, intent.name], [engine.type, request.kind, request.name]);
+        assert.deepEqual(JSON.parse(JSON.stringify(intent)), intent, `${request.kind}: an intent survives the journal`);
+        assert.ok((intent.sealed ?? []).every((path) => typeof path === 'string' && path.length > 0));
+        // The same request gives the same intent, alone or beside others.
+        assert.deepEqual(await engine.plan([structuredClone(request)]), [intent], request.kind);
+        // Another object's name and marks change nothing else.
+        const twin = (await requestsFor(engine, record, made.network)).find(({ kind }) => kind === request.kind);
+        const [other] = await engine.plan([twin]);
+        const neutral = (value, { name, marks: own }) => [name, ...Object.values(own)]
+          .reduce((text, part) => text.replaceAll(part, '-'), JSON.stringify(value));
+        assert.equal(neutral(other, twin), neutral(intent, request), `${request.kind}: only the name and marks differ`);
+        assert.notDeepEqual(other, intent);
+      }
+      assert.equal(ledger.length, created, 'planning creates nothing');
+      if (has('find')) {
+        for (const { kind, marks: own } of requests) assert.deepEqual(await engine.find(journalKind(kind), own), [], kind);
+      }
+      assert.deepEqual((await s.down(store, record.id, { engine })).issues, []);
+    });
+
+    it('journals the intent before the create, and creates exactly what the intent says', async (t) => {
+      const opened = await use(t);
+      const store = await s.store();
+      const seen = [];
+      let journal;
+      // Each create is checked against the journal on disk at the moment the engine is asked.
+      const engine = replacing(opened, {
+        async create(intent) {
+          const resource = (await s.journal(store, journal)).resources.find(({ name }) => name === intent.name);
+          seen.push({ intent, resource });
+          // The intent has been through the journal's JSON form. The engine must create from that copy too.
+          return opened.create(JSON.parse(JSON.stringify(intent)));
+        },
+      });
+      const { record } = await s.begin(store, { engine }, ({ run }) => {
+        journal = run.id;
+        return launch(run, engine, { volume: true, env: { LAMP: 'lit-4815' } });
+      });
+      assert.equal(seen.length, record.resources.length);
+      for (const [index, { intent, resource }] of seen.entries()) {
+        assert.deepEqual([resource.state, resource.id], ['intent', undefined], 'the intent is on disk before the effect');
+        const kept = resource.intent;
+        assert.deepEqual([kept.engine, kept.kind, kept.name], [engine.type, intent.kind, intent.name]);
+        // Run values are sealed: the journal holds their digest and never the value.
+        assert.ok(!JSON.stringify(resource.intent).includes('lit-4815'), 'no run value reaches the journal');
+        const final = record.resources[index];
+        assert.deepEqual([final.name, final.state, final.intent], [intent.name, 'recorded', resource.intent]);
+        // One intent makes one object: the exact ID is the only object with those marks.
+        const own = marks(record, final);
+        const live = await opened.inspect(final.kind, final.id);
+        for (const [key, value] of Object.entries(own)) assert.equal(live.labels[key], value, key);
+        if (has('find')) assert.deepEqual((await opened.find(final.kind, own)).map(({ id }) => id), [final.id]);
+      }
+      if (has('find')) {
+        const ofRun = { 'io.sandbox.store': record.storeId, 'io.sandbox.run': record.id };
+        for (const kind of new Set(record.resources.map((resource) => resource.kind))) {
+          assert.deepEqual((await opened.find(kind, ofRun)).map(({ id }) => id).sort(),
+            record.resources.filter((resource) => resource.kind === kind).map(({ id }) => id).sort(), kind);
+        }
+      }
+      // An intent the engine did not plan is refused, and makes nothing.
+      const created = ledger.length;
+      const [{ intent }] = seen;
+      for (const forged of [{ ...intent, kind: 'host' }, { ...intent, engine: 'another' }, { ...intent, name: 'lamp' }, {}, null]) {
+        await assert.rejects(opened.create(forged), JSON.stringify(forged));
+      }
+      assert.equal(ledger.length, created);
+      assert.deepEqual((await s.down(store, record.id, { engine: opened })).issues, []);
+      await absent(opened, record.resources);
+    });
+
+    it('refuses engine options outside its own allow-list, and accepts the ones it lists', async (t) => {
+      const engine = await use(t);
+      const store = await s.store();
+      const { record, result: made } = await s.begin(store, { engine }, async ({ run }) => {
+        const first = await launch(run, engine);
+        if (!engineOptions) return first;
+        const tuned = await run.create('container', 'tuned', await workloadRequest(engine, first.network, { engineOptions }));
+        await run.startContainer(tuned);
+        return { ...first, tuned };
+      });
+      if (made.tuned) assert.equal((await engine.inspect('container', made.tuned)).running, true);
+      const created = ledger.length;
+      const request = (await requestsFor(engine, record, made.network)).at(-1);
+      for (const unsafe of [{ 'sbx-unknown-option': true }, ...unsafeOptions]) {
+        await assert.rejects(engine.plan([{ ...request, engineOptions: { ...engineOptions, ...unsafe } }]),
+          (error) => typeof error.code === 'string', JSON.stringify(unsafe));
+        await assert.rejects(s.begin(await s.store(), { engine }, async ({ run }) => {
+          const network = await run.create('network', 'private');
+          await run.create('container', 'lamp', await workloadRequest(engine, network, { engineOptions: unsafe }));
+        }), (error) => error.issues.length === 0, JSON.stringify(unsafe));
+      }
+      // Each refused run made its network and removed it again. No workload was made.
+      assert.ok(ledger.slice(created).every(({ kind }) => kind === 'network'));
+      await absent(engine, ledger.slice(created));
+      assert.deepEqual((await s.down(store, record.id, { engine })).issues, []);
+    });
+
     it('detects a changed engine identity and then touches nothing', async (t) => {
       const engine = await use(t);
       const store = await s.store();
@@ -458,14 +594,14 @@ function containerConformance(name, {
       let identity = pinned;
       const moving = replacing(other, { identify: async () => identity });
       const failure = await s.begin(store, { engine: moving }, async ({ run }) => {
-        await run.create('network', 'bridge');
+        await run.create('network', 'private');
         identity = pinned + '-replacement';
         await run.create('network', 'second');
       }).then(() => assert.fail('A changed engine must stop the run.'), (error) => error);
       assert.equal(failure.code, 'ENGINE_CHANGED');
       assert.deepEqual(codes(failure.issues), ['ENGINE_CHANGED']);
       const kept = await s.journal(store, failure.runId);
-      assert.deepEqual(kept.resources.map(({ logical, state }) => [logical, state]), [['bridge', 'recorded']]);
+      assert.deepEqual(kept.resources.map(({ logical, state }) => [logical, state]), [['private', 'recorded']]);
       await present(engine, kept);
 
       for (const id of [record.id, failure.runId]) assert.deepEqual((await s.down(store, id, { engine })).issues, []);
@@ -473,7 +609,7 @@ function containerConformance(name, {
     });
 
     // The supervisor dies around one create: the intent is in the journal and the reply never arrives.
-    function crashing(runtime, phase, kind = 'container') {
+    function crashing(runtime, phase, kind = 'workload') {
       let dead = false;
       const lost = [];
       const gone = () => { throw Object.assign(new Error('The supervisor is gone.'), { code: 'ENGINE_UNAVAILABLE' }); };
@@ -483,9 +619,9 @@ function containerConformance(name, {
           if (typeof value !== 'function' || ['capabilities', 'close'].includes(key)) return value;
           return async (...args) => {
             if (dead) gone();
-            if (key === 'create' && args[0] === kind) {
+            if (key === 'create' && args[0].kind === kind) {
               dead = true;
-              if (phase === 'after') lost.push({ kind, labels: args[1].labels, ...await target.create(...args) });
+              if (phase === 'after') lost.push({ ...planned.get(args[0].name), ...await target.create(...args) });
               gone();
             }
             return value.apply(target, args);

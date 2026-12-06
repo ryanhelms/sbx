@@ -166,9 +166,10 @@ test('ls lists a run with unfinished cleanup as pending until down completes it 
   const engine = {
     identify: async () => 'fictional-engine',
     image: async () => ({ id: 'fictional-image', volumes: [] }),
-    async create(kind, { labels }) {
+    plan: async (requests) => requests,
+    async create({ kind, marks: labels }) {
       const id = kind + '-identity';
-      objects.set(id, { id, labels, running: kind === 'container' });
+      objects.set(id, { id, labels, running: kind === 'workload' });
       return { id };
     },
     inspect: async (_kind, id) => objects.get(id) ?? null,

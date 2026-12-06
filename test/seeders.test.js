@@ -416,9 +416,10 @@ function fakeEngine(execute) {
     objects,
     identify: async () => 'fake:owned',
     image: async () => ({ id: 'image', volumes: [] }),
-    create: async (kind, { labels, options }) => {
+    plan: async (requests) => requests.map((request) => ({ ...request, sealed: ['argv', 'env', 'health'] })),
+    create: async ({ marks: labels, ...request }) => {
       const id = 'id-' + (objects.size + 1);
-      objects.set(id, { id, labels, running: true, options });
+      objects.set(id, { id, labels, running: true, request });
       return { id };
     },
     inspect: async (kind, id) => objects.get(id) ?? null,
@@ -458,8 +459,8 @@ test('a run uses the seeder the plan chose, from a repo recipe or the overlay', 
   const servers = { mysql: fakeMysql(), sqlite: fakeSqlite() };
   let password;
   const engine = fakeEngine((argv, command, container) => {
-    const generated = container.options.environment.find((entry) => entry.startsWith('MYSQL_ROOT_PASSWORD='));
-    if (generated) password = generated.split('=')[1];
+    const generated = container.request.env.MYSQL_ROOT_PASSWORD;
+    if (generated) password = generated;
     // The generated password stays in the container's environment. No command line holds it.
     assert.ok(!password || !argv.some((part) => part.includes(password)));
     return servers[argv[0] === '/bin/sh' ? 'mysql' : 'sqlite'].execute(argv, command);

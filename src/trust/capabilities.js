@@ -7,6 +7,7 @@ const denialCodes = {
   frontend: 'TRUST_FRONTEND', seed: 'TRUST_SEED', image: 'TRUST_IMAGE', mount: 'TRUST_MOUNT', build: 'TRUST_BUILD', path: 'TRUST_PATH', input: 'TRUST_INPUT',
   executable: 'TRUST_EXECUTABLE', plugin: 'TRUST_PLUGIN', network: 'TRUST_NETWORK', alias: 'TRUST_NETWORK',
   publication: 'TRUST_NETWORK', endpoint: 'TRUST_NETWORK', listener: 'TRUST_NETWORK', route: 'TRUST_NETWORK',
+  engineOptions: 'TRUST_ENGINE_OPTIONS',
 };
 
 export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
@@ -167,6 +168,10 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
       }
       for (const [key, { value, sensitive, location }] of Object.entries(workload.outputValues)) {
         add('output', workload.id, { key, sensitive, type: value.domain }, location, value);
+      }
+      // A plan without engine options adds no row, so its grant is unchanged.
+      for (const [engine, options] of Object.entries(workload.engineOptions ?? {})) {
+        add('engineOptions', workload.id, { engine }, workload.location, options);
       }
     },
   });

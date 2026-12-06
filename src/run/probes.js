@@ -34,16 +34,20 @@ export function problem(code, step, exitCode) {
   return new RunError(code, messages[code], { step, exitCode });
 }
 
-export function dockerHealth(workload, values) {
+/**
+ * The health command a container workload runs inside itself, as a neutral request. Times are in
+ * nanoseconds, the finest unit a source can give. Undefined when the workload has no such command.
+ */
+export function workloadHealth(workload, values) {
   const { probe, location } = workload;
   if (!probe || probe.disabled || probe.test?.[0] === 'NONE') return undefined;
   if (probe.kind === 'argv') {
-    return { Test: ['CMD', ...values.argv(probe.argv, workload)], Interval: 1e9, Timeout: 1e9, Retries: 3 };
+    return { argv: values.argv(probe.argv, workload), interval: 1e9, timeout: 1e9, retries: 3 };
   }
   if (probe.kind) return undefined;
-  const times = { interval: 'Interval', timeout: 'Timeout', startPeriod: 'StartPeriod', startInterval: 'StartInterval' };
-  const health = { Test: probe.test, Interval: 1e9, Timeout: 1e9 };
-  for (const [key, field] of Object.entries(times)) {
+  if (probe.test?.[0] !== 'CMD') unsupported('Use an explicit Compose healthcheck argv list or an overlay probe.', location);
+  const health = { argv: probe.test.slice(1), interval: 1e9, timeout: 1e9 };
+  for (const key of ['interval', 'timeout', 'startPeriod', 'startInterval']) {
     if (probe[key] === undefined) continue;
     let total = 0;
     let rest = probe[key];
@@ -56,9 +60,9 @@ export function dockerHealth(workload, values) {
       rest = rest.slice(part.length);
     }
     if (!Number.isSafeInteger(total)) unsupported('The Compose healthcheck duration is too large.', location);
-    health[field] = total;
+    health[key] = total;
   }
-  if (probe.retries !== undefined) health.Retries = probe.retries;
+  if (probe.retries !== undefined) health.retries = probe.retries;
   return health;
 }
 
@@ -78,7 +82,7 @@ export function validateProbe(workload) {
       workload.ports.filter(({ protocol }) => protocol === 'tcp').length !== 1) {
     unsupported('A container TCP probe requires one published TCP endpoint.', location);
   }
-  if (!probe.kind) dockerHealth(workload);
+  if (!probe.kind) workloadHealth(workload);
 }
 
 function tcp(port, signal) {

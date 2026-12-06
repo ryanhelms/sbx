@@ -40,18 +40,34 @@ export class FakeEngine {
     return { id: 'sha256:' + createHash('sha256').update(reference).digest('hex'), volumes: [] };
   }
 
-  async create(kind, { labels, options }) {
+  // The fake's intent is the request itself. It takes no engine options at all.
+  async plan(requests) {
+    return requests.map(({ engineOptions, ...request }) => {
+      if (engineOptions !== undefined && Object.keys(engineOptions).length) {
+        throw new RunError('ENGINE_OPTIONS', 'The fake engine takes no engine options.');
+      }
+      if ((request.endpoints ?? []).some(({ host }) => host !== '127.0.0.1')) {
+        throw new RunError('ENGINE_REQUEST', 'An endpoint is published on 127.0.0.1 only.');
+      }
+      return { engine: this.type, ...structuredClone(request), sealed: ['argv', 'entrypoint', 'env', 'health'] };
+    });
+  }
+
+  async create(intent) {
     await this.beforeCreate();
-    if (kind === 'container' && options) {
-      // A container joins only objects named by exact ID. That rules out host networking and host paths.
-      const joined = [['network', options.network], ...(options.mounts ?? []).map(({ id }) => ['volume', id])];
+    if (intent?.engine !== this.type || !['network', 'volume', 'workload'].includes(intent.kind) ||
+        !/^workbench-run-[a-f0-9-]{73}$/.test(intent.name ?? '')) throw refused('The fake engine creates only what it planned.');
+    const { kind, marks: labels, network, mounts } = intent;
+    if (kind === 'workload' && network) {
+      // A workload joins only objects named by exact ID. That rules out host networking and host paths.
+      const joined = [['network', network.id], ...(mounts ?? []).map(({ volume }) => ['volume', volume])];
       if (joined.some(([wanted, id]) => this.objects.get(id)?.kind !== wanted)) {
-        throw refused('A container can join only a network and volumes named by exact ID.');
+        throw refused('A workload can join only a network and volumes named by exact ID.');
       }
     }
     const id = randomBytes(32).toString('hex');
     // Every object shares one display name, so only an exact ID can tell two of them apart.
-    this.objects.set(id, { kind, id, labels, name: 'identical-display-name', ...(options && { options }) });
+    this.objects.set(id, { kind: kind === 'workload' ? 'container' : kind, id, labels, name: 'identical-display-name', intent });
     this.mutations.push(['create', id]);
     if (this.lostReply) throw new Error('Lost create reply');
     return { id };
@@ -84,7 +100,7 @@ export class FakeEngine {
     if (!live) throw mismatch();
     if (!live.running) {
       // Only the target and the protocol of a request are honoured. The address is always loopback.
-      live.ports = (live.options?.ports ?? []).map(({ target, protocol }) =>
+      live.ports = (live.intent.endpoints ?? []).map(({ target, protocol }) =>
         ({ target, protocol, host: '127.0.0.1', port: this.#port++ }));
       Object.assign(live, { running: true, active: true });
       this.mutations.push(['start', id]);

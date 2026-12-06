@@ -423,6 +423,54 @@ again. Plans and grants for YAML overlays are unchanged.
 | `CONFIG_AMBIGUOUS` | The tree holds more than one default overlay file. |
 | `TRUST_FRONTEND` | The evaluator, the source file or the rendered JSON differs from the grant. |
 
+## Engine options
+
+The plan asks an engine for neutral resources: a private network for the run,
+volumes, workloads and loopback endpoints. It never names an engine's own
+objects. When one workload needs engine-only tuning, put it in the overlay under
+that engine's type:
+
+```yaml
+services:
+  api:
+    engineOptions:
+      docker:
+        memory: 512m
+        cpus: 1.5
+      kubernetes:
+        resources: {cpu: 500m, memory: 512Mi}
+```
+
+Each engine type owns the schema of its options and checks them, whichever
+engine is bound. Other engines ignore them. Options for a type that isn't
+registered on this machine stay in the plan, unchecked and unused. The plan
+lists them under `warnings` as `ENGINE_OPTIONS_IGNORED`, with the file, line and
+column. `plan` and `validate` show option names and redact their values.
+
+The Docker schema is an allow-list. Anything not in this table fails with
+`INVALID_ENGINE_OPTIONS` at the field:
+
+| Option | Value | Effect |
+| --- | --- | --- |
+| `memory` | A size such as `512m` or `2g` (units `k`, `m`, `g`) | Memory limit. |
+| `shmSize` | A size | Size of `/dev/shm`. |
+| `cpus` | A number above 0 | CPU limit. |
+| `pidsLimit` | An integer from 1 | Process limit. |
+| `ulimits` | `core`, `memlock`, `nofile`, `nproc` or `stack`, each `{soft, hard}` | Resource limits. |
+| `tmpfs` | A map from an absolute container path to `{}` or `{size}` | In-memory mounts, at most 16. |
+| `platform` | `linux/<arch>` or `linux/<arch>/<variant>` | Which platform of the image to run. |
+| `stopSignal` | `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGHUP`, `SIGUSR1` or `SIGUSR2` | The signal that asks the workload to stop. |
+| `user` | A user, or `user:group`, by name or number | Who the workload's command runs as. |
+
+No option can weaken a safety rule. The list holds no privileged mode, no host
+network, PID or IPC namespace, no added capability, no host path or bind mount,
+no device, no publication and no label. The native engine takes no options.
+
+Engine options are part of the grant. Adding or changing one fails `trust
+check` and `up` with `TRUST_ENGINE_OPTIONS` until you review and enroll again. A
+plan without engine options compiles to the same plan and the same grant as
+before.
+
 ## Choosing providers
 
 A provider is an outside tool that sbx uses, such as Docker. Settings files pick
@@ -807,6 +855,14 @@ checkout and separate from the grant store. The supervisor records the store, ru
 lifetime and resource identities before starting workloads. Each mutation locks
 one run. The journal survives process exit and retains a record of successful
 cleanup.
+
+Each object is made in two steps. The engine first plans the request into an
+intent: plain data that says exactly what it will create, in the engine's own
+terms. For Docker that is the API request body. The journal stores the intent
+before anything is created, then the exact ID that came back. Run values in an
+intent, such as the environment and the command, are stored as SHA-256 digests,
+so no generated value stays on disk. A journal written by an earlier version
+has no intents and still cleans up the same way.
 
 Run `up` in the foreground. It prints a versioned JSON result after startup,
 with the run ID, revision, status, listener origins, workload endpoints and log path, then keeps

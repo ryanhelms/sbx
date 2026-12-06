@@ -20,6 +20,11 @@ runtimeConformance('docker', {
   open: () => runtimeProviders.get('docker').open({ socket: process.env.SBX_TEST_DOCKER_SOCKET }),
   image: 'busybox:1.37',
   listener: { command: ['httpd', '-f', '-p', '8093'], port: 8093 },
+  engineOptions: { memory: '64m', pidsLimit: 64, tmpfs: { '/scratch-tmp': { size: '1m' } }, stopSignal: 'SIGTERM' },
+  unsafeOptions: [
+    { privileged: true }, { networkMode: 'host' }, { pid: 'host' }, { ipc: 'host' }, { capAdd: ['SYS_ADMIN'] },
+    { binds: ['/:/host'] }, { devices: ['/dev/kmsg'] }, { ports: ['0.0.0.0:8093:8093'] }, { labels: { 'io.sandbox.run': 'x' } },
+  ],
   timeout: 180_000,
 });
 
