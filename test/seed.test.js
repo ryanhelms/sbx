@@ -615,3 +615,37 @@ test('Postgres accepts migrated rows, keeps an app login, and repeats rows acros
   }
   assert.deepEqual(contents[0], contents[1]);
 });
+
+test('seeders share one set of steps, and the dialect is swappable', async () => {
+  const { seeders } = await import('../src/seed/index.js');
+  const { seedWith } = await import('../src/seed/steps.js');
+  const { columnTypes, generateRows } = await import('../src/seed/generate.js');
+  assert.deepEqual(seeders.types(), ['postgres']);
+  assert.throws(() => seeders.get('oracle'), { code: 'PROVIDER_UNKNOWN' });
+  for (const type of columnTypes) {
+    const column = { name: 'c', type, notNull: true, labels: ['a'] };
+    assert.notEqual(generateRows({ schema: 's', name: 't', columns: [column], unique: [], foreignKeys: [] }, 1, 1)[0], undefined, type);
+  }
+  const calls = [];
+  const memory = {
+    type: 'memory', label: 'Memory',
+    connect: () => (step) => step,
+    catalog: async () => [
+      { oid: 1, schema: 'app', name: 'teams', columns: [{ name: 'id', type: 'int4', notNull: true }], unique: [{ columns: ['id'] }], foreignKeys: [] },
+      { oid: 2, schema: 'app', name: 'people', columns: [
+        { name: 'id', type: 'int4', notNull: true }, { name: 'team', type: 'int4', notNull: true },
+      ], unique: [{ columns: ['id'] }], foreignKeys: [{ schema: 'app', table: 'teams', columns: ['team'], references: ['id'] }] },
+      { oid: 3, schema: 'app', name: 'remote', kind: 'f', columns: [], unique: [], foreignKeys: [] },
+    ],
+    hasRows: async () => false,
+    keys: async () => [[1], [2], [3]],
+    insert: async (_query, table, rows) => { calls.push([table.name, rows.length]); return { status: 'seeded', rows: rows.length }; },
+    readable: (table) => table.kind !== 'f',
+    excluded: (table) => (table.kind === 'f' ? 'SEED_FOREIGN_TABLE' : undefined),
+  };
+  const report = { seed: 1, tables: [] };
+  await seedWith(memory, { schemas: ['app'], rows: 3, tables: {} }, report, undefined, AbortSignal.timeout(5_000));
+  assert.deepEqual(calls, [['teams', 3], ['people', 3]]);
+  assert.deepEqual(report.tables.map(({ table, status, reason }) => [table, status, reason]),
+    [['people', 'seeded', undefined], ['remote', 'skipped', 'SEED_FOREIGN_TABLE'], ['teams', 'seeded', undefined]]);
+});
