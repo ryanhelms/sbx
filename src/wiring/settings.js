@@ -54,6 +54,10 @@ function checkLayer(layer, data, at) {
     fail('PROVIDER_LOCATION', 'Shared repo settings can name a provider instance or type. Only machine or private ' +
       'settings can define an instance or say where an engine is.', at('providers'));
   }
+  if (layer === 'shared' && own(data, 'tools') !== undefined) {
+    fail('SETTINGS_SCOPE', 'Shared repo settings cannot say where a frontend evaluator is. Set `tools` in machine or ' +
+      'private settings.', at('tools'));
+  }
   if (layer !== 'global' && own(data, 'defaults') !== undefined) {
     fail('SETTINGS_SCOPE', 'Only machine settings can set the default instance of a type.', at('defaults'));
   }

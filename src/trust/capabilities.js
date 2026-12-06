@@ -1,10 +1,10 @@
 import { join } from 'node:path';
 import { projectPath } from '../plan/config.js';
 import { walkPlan } from '../plan/walk.js';
-import { deny, digest, resolveExecutable } from './identity.js';
+import { deny, digest, outsideCheckouts, resolveExecutable } from './identity.js';
 
 const denialCodes = {
-  seed: 'TRUST_SEED', image: 'TRUST_IMAGE', mount: 'TRUST_MOUNT', build: 'TRUST_BUILD', path: 'TRUST_PATH', input: 'TRUST_INPUT',
+  frontend: 'TRUST_FRONTEND', seed: 'TRUST_SEED', image: 'TRUST_IMAGE', mount: 'TRUST_MOUNT', build: 'TRUST_BUILD', path: 'TRUST_PATH', input: 'TRUST_INPUT',
   executable: 'TRUST_EXECUTABLE', network: 'TRUST_NETWORK', alias: 'TRUST_NETWORK',
   publication: 'TRUST_NETWORK', endpoint: 'TRUST_NETWORK', listener: 'TRUST_NETWORK', route: 'TRUST_NETWORK',
 };
@@ -51,6 +51,12 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
     add(kind, id, { ...scope, port: port?.kind === 'literal' ? port.value : port }, location);
   }
 
+  // The evaluator and the JSON it produced. A different tool, source or output needs a new review.
+  if (plan.frontend) {
+    const { type, ...scope } = plan.frontend;
+    outsideCheckouts(scope.tool.path, checkoutRoots, 'TRUST_FRONTEND');
+    add('frontend', type, scope, { file: scope.file, line: 1, column: 1 });
+  }
   if (capabilities.network) add('network', null, capabilities.network);
   add('lifetime', null, {
     ttlSeconds: plan.instance.ttlSeconds, expireWhenTreeVanishes: plan.instance.expireWhenTreeVanishes,

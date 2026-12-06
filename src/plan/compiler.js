@@ -99,6 +99,7 @@ export async function compilePlan({ tree = process.cwd(), compose, config: reque
   }
   const plan = {
     version: planVersion, valid: true, inventory, defaults, issues, overlay: config.file,
+    ...(config.frontend && { frontend: config.frontend }),
     profile: { name: selected.name ?? null, sourceProfiles: selected.sourceProfiles, include: selected.include, omit: selected.omit },
     workloads: workloads.map(({ locations, ...workload }) => workload), inputs: Object.fromEntries(inputs), instance: {
       ttlSeconds: config.data.instance?.ttlSeconds,

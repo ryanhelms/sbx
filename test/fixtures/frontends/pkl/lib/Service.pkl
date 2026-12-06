@@ -1,0 +1,9 @@
+/// One native service. The name fills the run-time references.
+function service(name: String): Dynamic = new {
+  run = "native"
+  argv = new Listing { "node"; "serve.js"; "${services.\(name).hostPort}"; "${inputs.greeting}" }
+  cwd = "."
+  endpoint { port = "auto" }
+  probe { kind = "http"; url = "${services.\(name).origin}/ready" }
+  workload {}
+}

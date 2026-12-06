@@ -39,6 +39,7 @@ const help = `Usage:
   sbx providers ls [--tree <directory>] [--profile <name>] [--docker-socket <path>]
   sbx providers test [<instance>] [--tree <directory>] [--profile <name>] [--docker-socket <path>]
   sbx config explain [<setting>] [--tree <directory>] [--profile <name>] [--docker-socket <path>]
+  sbx config render [--tree <directory>] [--config <file>]
   sbx detect [--tree <directory>] [--app <directory>]
 
 Grant store defaults to ~/.sbx-grants. Run store defaults to ~/.sbx-runs.

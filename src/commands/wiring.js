@@ -26,11 +26,17 @@ export const wiringCommands = [
   },
   {
     type: 'config',
-    usage: [`config explain [<setting>] ${scope}`],
-    options,
+    usage: [`config explain [<setting>] ${scope}`, 'config render [--tree <directory>] [--config <file>]'],
+    options: { ...options, config: text },
     positionals: { min: 1, max: 2 },
-    actions: ['explain'],
-    async execute({ values, positionals: [, setting] }) {
+    actions: ['explain', 'render'],
+    validate: (values, [action, ...rest]) => (action === 'explain' ? values.config === undefined
+      : !rest.length && values.profile === undefined && values['docker-socket'] === undefined),
+    async execute({ values, positionals: [action, setting] }) {
+      if (action === 'render') {
+        const { renderReport } = await import('../frontends/report.js');
+        return renderReport(values);
+      }
       const { report, layers } = await wiring(values);
       return report.explainSettings(layers, setting);
     },

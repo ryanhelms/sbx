@@ -1,0 +1,10 @@
+import "../lib/Service.pkl"
+
+apiVersion = "sandbox/v1alpha1"
+source { kind = "overlay" }
+// `default` is a reserved member of a Pkl object, so this entry is a mapping.
+inputs { greeting = new Mapping { ["type"] = "string"; ["default"] = "hello" } }
+services {
+  press = Service.service("press")
+  scale = (Service.service("scale")) { needs = new Listing { "press" } }
+}
