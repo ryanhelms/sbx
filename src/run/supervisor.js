@@ -10,6 +10,7 @@ import { createEvents, runEmitter } from './events.js';
 import { isProcessIdentity, kinds, marks, objectName, openRunStore, runVersion, scopedTree, selectRun } from './store.js';
 import { launchContainers } from './containers.js';
 import { openEventLog, openRunLog } from './logs.js';
+import { reopenProvider, supports } from './providers.js';
 import { enter } from './state.js';
 
 const conflicts = {
@@ -218,6 +219,8 @@ export async function superviseRun(options, authority, {
       revision: git?.revision ?? null, createdAt, expiresAt: ttlSeconds === undefined ? null : createdAt + ttlSeconds * 1000,
       expireWhenTreeVanishes, status: 'starting', engine: null, resources: [], processes: [],
     };
+    // The instance behind each port, as this machine resolved it. Cleanup reopens it from here.
+    if (authority.providers) record.providers = authority.providers;
     if (managed) record.managed = true;
     return store.lock(record.id, async () => {
       await store.save(record);
@@ -237,7 +240,7 @@ export async function superviseRun(options, authority, {
         emit('status', { from: null, to: 'starting', reason: null });
         const result = await effect({ plan, executables, run: controller.run, prepared, log });
         await controller.close();
-        if (managed) return await reconcile(store, record, { engine, processes, emit });
+        if (managed) return await reconcile(store, record, { engine, processes, emit, sender: true });
         await move(store, record, 'unknown', emit);
         return { record, result };
       } catch (error) {
@@ -245,7 +248,7 @@ export async function superviseRun(options, authority, {
         const failure = error instanceof RunError || error instanceof DiscoveryError
           ? error : new RunError('RUN_START_FAILED', 'The run stopped during startup.');
         try {
-          const { issues } = await reconcile(store, record, { engine, processes, emit }, 'failed');
+          const { issues } = await reconcile(store, record, { engine, processes, emit, sender: true }, 'failed');
           failure.issues = issues;
         } catch {
           failure.issues = [issue('REMOVE_FAILED')];
@@ -295,7 +298,34 @@ async function reconcile(store, record, runtime, complete) {
   }
 }
 
-async function drain(store, record, { engine, processes, emit }, complete = 'stopped') {
+// Settles a create whose reply never arrived. The intent's marks name one object and no other, so the
+// lookup can only confirm this intent. One exact match is adopted, none closes the intent, and any
+// other answer leaves it uncertain. Nothing else is ever looked up by marks. The command that sent
+// the create never closes it: its request may still be in flight.
+async function settleIntent(store, record, resource, engine, mayClose) {
+  const labels = marks(record, resource);
+  let found;
+  try {
+    found = await engine.find(resource.kind, labels);
+  } catch {
+    return 'uncertain';
+  }
+  if (!Array.isArray(found)) return 'uncertain';
+  if (!found.length) {
+    if (!mayClose) return 'uncertain';
+    record.resources.splice(record.resources.indexOf(resource), 1);
+    await store.save(record);
+    return 'closed';
+  }
+  const [{ id, stamp } = {}] = found;
+  if (found.length !== 1 || typeof id !== 'string' || !id || (stamp !== undefined && typeof stamp !== 'string') ||
+      !matches({ id, stamp, labels }, found[0]) || record.resources.some((item) => item.id === id)) return 'uncertain';
+  Object.assign(resource, { id, ...(stamp !== undefined && { stamp }), state: 'recorded' });
+  await store.save(record);
+  return 'adopted';
+}
+
+async function drain(store, record, { engine, processes, emit, sender = false }, complete = 'stopped') {
   const issues = [];
   if (record.status === 'stopped') return { record, issues };
   await move(store, record, 'stopping', emit);
@@ -316,14 +346,17 @@ async function drain(store, record, { engine, processes, emit }, complete = 'sto
   }
 
   const resources = record.resources.filter(({ state }) => state !== 'removed').toReversed();
-  const engineProblem = resources.some(({ id }) => id) ? await checkEngine(record, engine) : null;
+  const lookup = supports(engine, 'find');
+  const engineProblem = resources.some(({ id }) => id) || (lookup && resources.length) ? await checkEngine(record, engine) : null;
   if (engineProblem) issues.push(engineProblem);
   for (const resource of resources) {
-    const { kind, logical, id } = resource;
-    if (!id) {
-      issues.push(issue('CREATION_UNCERTAIN', { kind, logical, name: resource.name }));
-      continue;
+    const { kind, logical } = resource;
+    if (!resource.id) {
+      const settled = lookup && !engineProblem ? await settleIntent(store, record, resource, engine, !sender) : 'uncertain';
+      if (settled === 'uncertain') issues.push(issue('CREATION_UNCERTAIN', { kind, logical, name: resource.name }));
+      if (settled !== 'adopted') continue;
     }
+    const { id } = resource;
     if (engineProblem) continue;
     const expected = expectedFor(record, resource);
     try {
@@ -357,12 +390,38 @@ async function drain(store, record, { engine, processes, emit }, complete = 'sto
   return { record, issues };
 }
 
-export async function downRun({ store: path, tree: input, id: requested, engine, processes }) {
+// Cleanup follows the journal, not today's settings: it reopens the providers the run recorded. A
+// runtime the caller hands in is an explicit override. `legacy` supplies the runtimes for a record
+// written before providers were journaled. The engine identity is checked before anything is removed.
+async function withRecorded(record, { engine, processes, registry, legacy }, effect) {
+  const recorded = record.providers ?? {};
+  const opened = [];
+  const open = (port) => {
+    const runtime = reopenProvider(recorded[port], registry);
+    if (runtime) opened.push(runtime);
+    return runtime;
+  };
+  try {
+    const old = (engine === undefined && !recorded.runtime) || (processes === undefined && !recorded.processes)
+      ? await legacy?.() : undefined;
+    return await effect({
+      engine: engine ?? (recorded.runtime ? open('runtime') : old?.engine),
+      processes: processes ?? (recorded.processes ? open('processes') : old?.processes),
+    });
+  } finally {
+    for (const runtime of opened) runtime.close?.();
+  }
+}
+
+export async function downRun({ store: path, tree: input, id: requested, ...providers }) {
   const tree = await scopedTree(input);
   const store = await openRunStore(path, { roots: [tree] });
   const record = await selectRun(store, tree, requested);
   const { id } = record;
-  const drain = () => store.lock(id, async () => reconcile(store, await store.read(id), { engine, processes }));
+  const drain = () => store.lock(id, async () => {
+    const current = await store.read(id);
+    return withRecorded(current, providers, (runtime) => reconcile(store, current, runtime));
+  });
   try {
     return await drain();
   } catch (error) {
@@ -430,20 +489,23 @@ async function expiryReason(record, clock) {
   return null;
 }
 
-export async function collectRuns({ store: path, tree: input, apply = false, clock = Date.now, engine, processes }) {
+export async function collectRuns({ store: path, tree: input, apply = false, clock = Date.now, ...providers }) {
   const tree = await scopedTree(input);
   const store = await openRunStore(path, { roots: [tree] });
   const report = { version: runVersion, apply, candidates: [], results: [] };
-  const runtime = { engine, processes, clock, workPath: store.workPath };
   for (const id of await store.ids()) {
     try {
       if ((await store.read(id)).tree !== tree) continue;
       await store.lock(id, async () => {
         const record = await store.read(id);
-        const reason = await eligible(record, clock, runtime);
-        if (!reason) return;
-        report.candidates.push({ id, reason });
-        if (apply) report.results.push(await reconcile(store, record, runtime));
+        if (record.status === 'stopped') return;
+        await withRecorded(record, providers, async (opened) => {
+          const runtime = { ...opened, clock, workPath: store.workPath };
+          const reason = await eligible(record, clock, runtime);
+          if (!reason) return;
+          report.candidates.push({ id, reason });
+          if (apply) report.results.push(await reconcile(store, record, runtime));
+        });
       });
     } catch (error) {
       if (error.code === 'RUN_BUSY') {
@@ -453,7 +515,7 @@ export async function collectRuns({ store: path, tree: input, apply = false, clo
         report.candidates.push({ id, reason });
         if (!apply) continue;
         try {
-          report.results.push(await downRun({ store: path, tree, id, engine, processes }));
+          report.results.push(await downRun({ store: path, tree, id, ...providers }));
           continue;
         } catch (downError) {
           error = downError;

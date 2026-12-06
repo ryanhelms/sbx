@@ -616,3 +616,57 @@ test('up, doctor and validate read the checkout settings, and cleanup reads only
   await env.machine('bogus: 1\n');
   await assert.rejects(runCommand('gc', { tree: env.tree, 'run-store': store }), coded('INVALID_SETTINGS'));
 });
+
+test('an engine location that is not on this machine is refused with PROVIDER_REMOTE, in settings, flags and records', async (t) => {
+  const env = await setup(t, { fixture: 'kiln' });
+  const { reopenProvider, requireLocal } = await import('../src/run/providers.js');
+  const file = join(env.configHome, 'sbx', 'config.yaml');
+  const remote = ['tcp://192.0.2.7:2375', 'tcp://127.0.0.1:2375', 'ssh://operator@example.invalid', 'https://example.invalid',
+    'example.invalid:2376', '192.0.2.7:2375'];
+  // Both the test types and the built-in Docker type refuse it, before the type's own schema is asked.
+  for (const registry of [engines(), runtimeProviders]) {
+    for (const socket of remote) {
+      await env.machine(`providers:\n  far:\n    type: docker\n    socket: ${JSON.stringify(socket)}\n`);
+      await assert.rejects(resolveProviders({ tree: env.tree, registry }), coded('PROVIDER_REMOTE', file, 5), socket);
+      await env.machine();
+      await env.private(`providers:\n  far:\n    type: docker\n    socket: ${JSON.stringify(socket)}\n`);
+      await assert.rejects(resolveProviders({ tree: env.tree, registry }), coded('PROVIDER_REMOTE', env.privateFile, 5), socket);
+      await env.private();
+      await assert.rejects(resolveProviders({ tree: env.tree, registry, flags: engineFlags({ 'docker-socket': socket }) }),
+        coded('PROVIDER_REMOTE'), socket);
+      assert.throws(() => reopenProvider({ type: 'docker', options: { socket } }, registry), coded('PROVIDER_REMOTE'), socket);
+    }
+  }
+  // No setting allows a remote engine.
+  await env.machine('allowRemote: true\nproviders:\n  far: {type: docker, socket: "tcp://192.0.2.7:2375"}\n');
+  await assert.rejects(resolveProviders({ tree: env.tree }), coded('INVALID_SETTINGS', file, 2));
+  await env.machine();
+  for (const command of ['up', 'down', 'gc']) {
+    await assert.rejects(runCommand(command, { tree: env.tree, 'run-store': env.directory, 'docker-socket': 'tcp://192.0.2.7:2375' }),
+      coded('PROVIDER_REMOTE'), command);
+  }
+
+  // A socket path, a context name and a type with no location are local.
+  const registry = engines();
+  for (const [type, options] of [['docker', { socket: '/machine/a.sock' }], ['kubernetes', { context: 'kind-sbx' }], ['native', {}]]) {
+    requireLocal(registry.get(type), options);
+  }
+  assert.equal(reopenProvider({ type: 'docker', options: {} }, registry), undefined);
+  assert.equal(reopenProvider({ type: 'docker', options: { socket: '/machine/a.sock' } }, registry).type, 'docker');
+  assert.throws(() => reopenProvider({ type: 'gone', options: {} }, registry), coded('PROVIDER_UNKNOWN'));
+});
+
+test('each bound port yields the record a grant and a journal keep: instance, type, version and options', async (t) => {
+  const env = await setup(t, { fixture: 'kiln', global: 'providers:\n  here: {type: docker, socket: /machine/here.sock}\nbindings:\n  runtime: here\n' });
+  const { builtinVersion } = await import('../src/run/providers.js');
+  const { builtinProviders } = await import('../src/wiring/index.js');
+  const native = { instance: 'native', type: 'native', version: builtinVersion, options: {} };
+  assert.deepEqual((await resolveProviders({ tree: env.tree })).records, {
+    runtime: { instance: 'here', type: 'docker', version: builtinVersion, options: { socket: '/machine/here.sock' } }, processes: native,
+  });
+  assert.deepEqual((await resolveProviders({ tree: env.tree, flags: engineFlags({ 'docker-socket': '/flag.sock' }) })).records.runtime,
+    { instance: 'docker', type: 'docker', version: builtinVersion, options: { socket: '/flag.sock' } });
+  assert.deepEqual(builtinProviders(), { runtime: { instance: 'docker', type: 'docker', version: builtinVersion, options: {} }, processes: native });
+  // A type that states no version records none.
+  assert.equal((await resolveProviders({ tree: env.tree, registry: engines() })).records.runtime.version, null);
+});

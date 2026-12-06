@@ -26,6 +26,7 @@ export const capabilityMethods = Object.freeze({
   exec: ['exec'],
   state: ['state'],
   logs: ['logs'],
+  find: ['find'],
 });
 
 // One approved tree, with a private run store per call. Each store has its own store ID.
@@ -531,7 +532,17 @@ function containerConformance(name, {
         const fresh = await use(t);
         const { record, issues } = await s.down(store, failure.runId, { engine: fresh });
         await present(fresh, bystander.record);
-        // The unanswered create stays on record and is reported by name. It is never guessed at.
+        if (has('find')) {
+          // The intent's marks settle it: the object made just before the crash is adopted and removed,
+          // and an intent that made nothing is closed.
+          assert.deepEqual(issues, []);
+          assert.equal(record.status, 'stopped');
+          assert.deepEqual(record.resources.map(({ state }) => state), [...recorded, ...lost].map(() => 'removed'));
+          assert.deepEqual(record.resources.slice(recorded.length).map(({ id }) => id), lost.map(({ id }) => id));
+          await absent(fresh, [...recorded, ...lost]);
+          return;
+        }
+        // Without a lookup by marks, the unanswered create stays on record and is reported by name.
         assert.deepEqual(issues.filter(({ code }) => code === 'CREATION_UNCERTAIN').map(({ kind, name }) => [kind, name]),
           [['container', intent.name]]);
         assert.equal(record.resources.at(-1).state, 'intent');
@@ -555,17 +566,49 @@ function containerConformance(name, {
       });
     }
 
-    it('settles an unanswered create from its marks, so the run reaches stopped', {
-      todo: 'The runtime contract has no lookup by ownership marks. Cleanup reports CREATION_UNCERTAIN, ' +
-        'leaves an object created just before the crash, and the run stays in stopping.',
-    }, async (t) => {
-      const { store, lost, failure, settle } = await crash(t, 'after');
+    it('finds by ownership marks exactly the objects that carry all of them', async (t) => {
+      const engine = await use(t);
+      if (!has('find')) return t.skip('no lookup by ownership marks');
+      const store = await s.store();
+      const { record } = await s.begin(store, { engine }, async ({ run }) => {
+        await launch(run, engine, { volume: true });
+        const journal = await s.journal(store, run.id);
+        for (const resource of journal.resources) {
+          const own = marks(journal, resource);
+          const found = await engine.find(resource.kind, own);
+          assert.deepEqual(found.map(({ id }) => id), [resource.id], resource.kind);
+          assert.equal(found[0].stamp, resource.stamp);
+          for (const [key, value] of Object.entries(own)) assert.equal(found[0].labels[key], value, key);
+          // One differing mark, or another kind, finds nothing.
+          for (const other of [stale(own), elsewhere(own), { ...own, 'io.sandbox.object': randomUUID() }]) {
+            assert.deepEqual(await engine.find(resource.kind, other), [], resource.kind);
+          }
+          assert.deepEqual(await engine.find(kinds.find((kind) => kind !== resource.kind), own), []);
+        }
+      });
+      assert.equal(record.status, 'unknown');
+      assert.deepEqual((await s.down(store, record.id, { engine })).issues, []);
+    });
+
+    it('settles an unanswered create from its marks, so the run reaches stopped', async (t) => {
+      const { engine, store, bystander, lost, failure, before, settle } = await crash(t, 'after');
       t.after(settle);
+      if (!has('find')) return t.skip('no lookup by ownership marks');
+      // Objects that look like the run's and are not the journaled intent's: an older generation, another
+      // store, and the run's own marks with an object token the journal never wrote.
+      const strangers = [];
+      for (const labels of [stale, elsewhere, (own) => own]) strangers.push(await stranger(engine, before, 'network', labels));
       const fresh = await use(t);
       const { record, issues } = await s.down(store, failure.runId, { engine: fresh });
       assert.deepEqual(issues, []);
       assert.equal(record.status, 'stopped');
+      assert.equal(record.resources.at(-1).id, lost[0].id);
       await absent(fresh, lost);
+      await present(fresh, bystander.record);
+      for (const { kind, id, labels } of strangers) {
+        assert.deepEqual((await fresh.inspect(kind, id)).labels, labels, 'an object outside the journal is untouched');
+      }
+      for (const item of strangers) await fresh.remove(item.kind, item.id, item);
     });
   });
 }

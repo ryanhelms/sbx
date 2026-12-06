@@ -236,6 +236,22 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
       return { id: value.Id };
     },
     inspect,
+    // Docker filters by label. Each result is checked again here, mark by mark, before it is returned.
+    async find(kind, labels) {
+      const marks = Object.entries(labels ?? {});
+      if (!Object.hasOwn(routes, kind) || !marks.length) throw unexpected();
+      const filters = encodeURIComponent(JSON.stringify({ label: marks.map(([key, value]) => `${key}=${value}`) }));
+      const list = kind === 'container' ? '/containers/json?all=1&' : `/${routes[kind]}?`;
+      const { value } = await apiRequest('GET', `${list}filters=${filters}`, undefined, [200]);
+      const items = kind === 'volume' ? value?.Volumes ?? [] : value;
+      if (!Array.isArray(items)) throw unexpected();
+      return items.filter((item) => marks.every(([key, mark]) => item?.Labels?.[key] === mark)).map((item) => {
+        const found = kind === 'volume'
+          ? { id: item.Name, stamp: item.CreatedAt, labels: item.Labels } : { id: item.Id, labels: item.Labels };
+        if (!(kind === 'volume' ? volumeId : fullId).test(found.id)) throw unexpected();
+        return found;
+      });
+    },
     async exec(id, expected, argv, { timeoutMs = 10_000, signal } = {}) {
       const attempt = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
       const container = await confirm('container', id, expected);

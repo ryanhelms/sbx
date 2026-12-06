@@ -1,3 +1,5 @@
+import manifest from '../../package.json' with { type: 'json' };
+import { DiscoveryError } from '../errors.js';
 import { createRegistry } from '../providers/registry.js';
 import { dockerBackend } from './docker.js';
 import { processAdapter } from './processes.js';
@@ -33,6 +35,9 @@ import { processAdapter } from './processes.js';
  * @property {(id: string, expected: Expected, argv: string[], options?: object) => Promise<{stdout: string, stderr: string, code: number}>} exec
  * @property {(id: string, expected: Expected) => Promise<string>} logs
  * @property {(kind: string, id: string, expected: Expected) => Promise<void>} remove
+ * @property {(kind: string, marks: object) => Promise<Array<{id: string, stamp?: string, labels: object}>>} [find]
+ *   With the `find` capability: every object of one kind that carries all of these ownership marks. The
+ *   core calls it only to settle a journaled create whose reply was lost, and checks each result itself.
  * @property {() => void} close
  *
  * @typedef {object} ProcessRuntime Opened by a provider whose `workloads` is 'native'.
@@ -45,15 +50,17 @@ import { processAdapter } from './processes.js';
  *
  * @typedef {object} RuntimeProvider
  * @property {string} type
+ * @property {string} [version] Recorded in the grant and the journal. A built-in type has the package version.
  * @property {'container' | 'native'} workloads
  * @property {string[]} capabilities What an opened runtime of this type can do.
  * @property {object} [settings] JSON Schema for the options of an instance of this type. No options when absent.
  * @property {string[]} [locations] Options that say where the engine is. Only machine or private settings set them.
+ *   Each must name something on this machine. A value that reads as a remote address is refused.
  * @property {(settings?: object) => ContainerRuntime | ProcessRuntime} open
  */
 
 export const runtimeCapabilities = Object.freeze([
-  'processes', 'containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs',
+  'processes', 'containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs', 'find',
 ]);
 
 /** Methods an opened runtime must have, by the kind of workload it runs. */
@@ -64,10 +71,13 @@ export const runtimeMethods = Object.freeze({
 
 export const runtimeProviders = createRegistry('runtime', ['open']);
 
-const dockerCapabilities = ['containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs'];
+/** The version of every built-in provider type. */
+export const builtinVersion = manifest.version;
+
+const dockerCapabilities = ['containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs', 'find'];
 
 runtimeProviders.register({
-  type: 'docker', workloads: 'container', capabilities: dockerCapabilities,
+  type: 'docker', version: builtinVersion, workloads: 'container', capabilities: dockerCapabilities,
   settings: {
     type: 'object', additionalProperties: false,
     properties: { socket: { type: 'string', pattern: '^/[^\\u0000]*$' } },
@@ -77,12 +87,40 @@ runtimeProviders.register({
 });
 
 runtimeProviders.register({
-  type: 'native', workloads: 'native', capabilities: ['processes'],
+  type: 'native', version: builtinVersion, workloads: 'native', capabilities: ['processes'],
   open: () => ({ type: 'native', capabilities: () => ['processes'], ...processAdapter() }),
 });
 
+// An instance is located when it says where its engine is. A type that needs no location, such
+// as native, is always located.
+export function isLocated(provider, options) {
+  const keys = provider.locations ?? [];
+  return !keys.length || keys.some((key) => options[key] !== undefined);
+}
+
+// A scheme or a host and port. A plain path or a context name has no colon.
+const remote = (value) => typeof value === 'string' && !/^(\/|unix:)/.test(value) && value.includes(':');
+
+/**
+ * Local engines only. A location that reads as a remote address, such as `tcp://` or `ssh://`, is
+ * refused with `PROVIDER_REMOTE`. No setting allows one.
+ */
+export function requireLocal(provider, options, at) {
+  const key = (provider.locations ?? []).find((name) => remote(options?.[name]));
+  if (key === undefined) return;
+  throw new DiscoveryError('PROVIDER_REMOTE', `The ${provider.type} provider reaches only an engine on this machine. ` +
+    `Its "${key}" names a remote address.`, at?.(key));
+}
+
+/** Opens the provider a run recorded, from the journal alone. An instance with no location opens nothing. */
+export function reopenProvider({ type, options = {} }, registry = runtimeProviders) {
+  const provider = registry.get(type);
+  requireLocal(provider, options);
+  return isLocated(provider, options) ? provider.open(options) : undefined;
+}
+
 // Test engines may not list capabilities. Then a method's presence stands for it.
-const methodFor = { exec: 'exec', state: 'state', logs: 'logs', images: 'image' };
+const methodFor = { exec: 'exec', state: 'state', logs: 'logs', images: 'image', find: 'find' };
 
 export function supports(engine, capability) {
   if (!engine) return false;

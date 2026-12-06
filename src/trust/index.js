@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { commandName } from '../branding.js';
 import { compilePlan } from '../plan/compiler.js';
 import { readTree } from '../tree.js';
+import { builtinProviders } from '../wiring/index.js';
 import { requireCapabilities, resolveCapabilities, summarizeCapabilities } from './capabilities.js';
 import {
   deny, digest, executableIdentity, identifyCheckout, outsideCheckouts, ownedDirectory, resolveExecutableDirectory,
@@ -16,6 +17,28 @@ const entry = fileURLToPath(new URL(`../../bin/${commandName}.js`, import.meta.u
 
 function checkoutRoots(tree, family, linkedRoots = []) {
   return [tree.root, family.root.path, family.common?.path, ...linkedRoots.map(({ path }) => path)].filter(Boolean);
+}
+
+// The ports a plan uses, each with the provider bound to it. A caller that names no providers runs on
+// the built-in ones.
+function usedProviders(plan, authority) {
+  const bound = authority.providers ?? builtinProviders();
+  const used = { runtime: plan.capabilities.containers.length > 0, processes: plan.capabilities.native.length > 0 };
+  return Object.fromEntries(Object.entries(bound).filter(([port]) => used[port]));
+}
+
+const pinned = (providers) => Object.fromEntries(Object.entries(providers)
+  .map(([port, { type, version }]) => [port, { type, version }]));
+
+// A grant written before providers were recorded stands for the built-in types at this version.
+function requireProviders(providers, approved = pinned(builtinProviders())) {
+  for (const [port, { type, version }] of Object.entries(providers)) {
+    const granted = approved[port];
+    if (granted?.type !== type || granted.version !== version) {
+      deny('TRUST_PROVIDER', `The ${port} provider is ${type} ${version ?? 'with no version'}, which the grant does not ` +
+        `cover${granted ? `. It approved ${granted.type} ${granted.version ?? 'with no version'}` : ''}. Review the plan again.`);
+    }
+  }
 }
 
 async function locate(path, authority) {
@@ -80,18 +103,22 @@ async function prepareReview(options, authority) {
   const launcher = await getLauncher(authority, roots);
   await verifyCheckout(options.tree, initial, linkedRoots);
   await verifyStore(authority, roots, store);
+  const providers = usedProviders(plan, authority);
+  // The grant pins the type and version. The instance name and its socket are machine facts and stay out of it.
   const policy = {
     version, family, launcher, linkedRoots, executableDirs, store,
-    capabilities: rows.map(({ capability }) => capability),
+    capabilities: rows.map(({ capability }) => capability), providers: pinned(providers),
   };
-  return { tree, store, policy, reviewId: digest(policy) };
+  return { tree, store, policy, providers, reviewId: digest(policy) };
 }
 
 export async function reviewTrust(options, authority) {
-  const { tree, policy, reviewId } = await prepareReview(options, authority);
+  const { tree, policy, providers, reviewId } = await prepareReview(options, authority);
   return {
     version, reviewId, tree: tree.root, family: policy.family, launcher: policy.launcher,
     linkedRoots: policy.linkedRoots, executableDirs: policy.executableDirs, grantStore: policy.store.path,
+    providers: Object.fromEntries(Object.entries(providers)
+      .map(([port, { instance, type, version: release }]) => [port, { type, version: release, instance }])),
     capabilities: summarizeCapabilities(policy.capabilities),
   };
 }
@@ -126,6 +153,7 @@ async function preflight(options, authority) {
   }
   const rows = await resolveCapabilities(plan, policy.executableDirs, roots);
   requireCapabilities(rows, policy.capabilities);
+  requireProviders(usedProviders(plan, authority), policy.providers);
   await verifyCheckout(options.tree, initial, policy.linkedRoots);
   await verifyStore(authority, roots, store);
   if ((await readGrant(store, family)).grantId !== grantId) deny('TRUST_POLICY_CHANGED', 'The grant changed during preflight.');

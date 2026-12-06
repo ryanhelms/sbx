@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
 import { defaultGrantStore } from '../stores.js';
+import { resolveProviders } from '../wiring/index.js';
 import { checkTrust, enrollTrust, reviewTrust, revokeTrust } from './index.js';
 import { deny } from './identity.js';
 
@@ -18,6 +19,10 @@ async function operatorInput(prompt) {
 export async function trustCommand(action, options, launcher) {
   const { 'grant-store': grantStore = defaultGrantStore(), 'linked-root': linkedRoots, 'exec-dir': executableDirs, ...plan } = options;
   const authority = { grantStore, linkedRoots, executableDirs, launcher };
+  // A grant covers the providers this machine binds for the tree, as `up` will resolve them.
+  if (action !== 'revoke') {
+    authority.providers = (await resolveProviders({ tree: plan.tree, profile: plan.profile })).records;
+  }
   switch (action) {
     case 'review':
       return reviewTrust(plan, authority);

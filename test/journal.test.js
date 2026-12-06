@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createRegistry } from '../src/providers/registry.js';
 import { RunError } from '../src/run/errors.js';
+import { marks, objectName } from '../src/run/store.js';
+import { ownedDirectory } from '../src/trust/identity.js';
 import { enrollTrust, reviewTrust } from '../src/trust/index.js';
 import { FakeEngine } from './conformance/fakes.js';
 
@@ -110,7 +113,7 @@ test('stale lifetime and changed engine preserve records with zero foreign mutat
   assert.equal((await saved(f, record.id)).resources[0].id, id);
 });
 
-test('create intent reaches disk first; a lost reply stays ambiguous and known IDs roll back', async (t) => {
+test('create intent reaches disk first; a lost reply is settled by its marks and known IDs roll back', async (t) => {
   const f = await fixture(t);
   let runId;
   await assert.rejects(begin(f, async ({ run }) => {
@@ -127,13 +130,13 @@ test('create intent reaches disk first; a lost reply stays ambiguous and known I
     await run.create('container', 'lamp');
   }), (error) => Boolean(runId) && error.runId === runId);
   const [known, ambiguous] = f.engine.mutations.filter(([action]) => action === 'create').map(([, id]) => id);
-  assert.deepEqual(removals(f.engine), [known]);
-  assert.deepEqual([...f.engine.objects.keys()], [ambiguous]);
-  const prior = f.engine.calls.length;
+  // The object whose reply was lost carries the intent's marks, so it is adopted and removed first.
+  assert.deepEqual(removals(f.engine), [ambiguous, known]);
+  assert.deepEqual([...f.engine.objects.keys()], []);
   const result = await down(f, runId);
-  assert.deepEqual(result.issues.map(({ code }) => code), ['CREATION_UNCERTAIN']);
-  assert.ok(!f.engine.calls.slice(prior).some((call) => call?.[1] === ambiguous));
-  assert.equal((await saved(f, runId)).resources[1].state, 'intent');
+  assert.deepEqual(result.issues, []);
+  assert.deepEqual((await saved(f, runId)).resources.map(({ id, state }) => [id, state]),
+    [[known, 'removed'], [ambiguous, 'removed']]);
 });
 
 test('GC resumes an abrupt supervisor exit using only the exact IDs that reached disk', async (t) => {
@@ -175,10 +178,11 @@ await superviseRun({ tree }, authority, { store, engine }, async ({ run }) => {
   assert.equal(candidates[0].reason, 'interrupted');
   const [{ record, issues }] = (await gc(f, true)).results;
   assert.equal(record.id, candidates[0].id);
-  assert.equal(record.status, 'stopping');
-  assert.deepEqual(issues.map(({ code }) => code), ['CREATION_UNCERTAIN']);
-  assert.deepEqual(removals(f.engine), [known.id]);
-  assert.deepEqual([...f.engine.objects.keys()], [uncertain.id]);
+  // The container made just before the exit is found by the intent's marks, adopted and removed.
+  assert.equal(record.status, 'stopped');
+  assert.deepEqual(issues, []);
+  assert.deepEqual(removals(f.engine), [uncertain.id, known.id]);
+  assert.deepEqual([...f.engine.objects.keys()], []);
 });
 
 test('a reused PID is never signalled, and a matching start identity gets the verified handle', async (t) => {
@@ -309,4 +313,368 @@ test('the Docker backend marks a client refusal, and no other failure, as creati
       (error) => error.code === 'ENGINE_OPERATION' && error.refused === refused);
     engine.close();
   }
+});
+
+// A lost create reply: the network is recorded, the container exists and its intent has no ID.
+async function lostReply(f) {
+  const from = f.engine.mutations.length;
+  let runId;
+  await assert.rejects(begin(f, async ({ run }) => {
+    runId = run.id;
+    await run.create('network', 'bridge');
+    f.engine.lostReply = true;
+    await run.create('container', 'lamp');
+  }));
+  f.engine.lostReply = false;
+  const [known, ambiguous] = f.engine.mutations.slice(from).filter(([action]) => action === 'create').map(([, id]) => id);
+  return { runId, known, ambiguous };
+}
+
+test('an engine with no lookup by marks leaves a lost reply uncertain and its object untouched', async (t) => {
+  const f = await fixture(t);
+  f.engine.capabilities = () => ['containers', 'networks', 'volumes'];
+  const { runId, known, ambiguous } = await lostReply(f);
+  assert.deepEqual(removals(f.engine), [known]);
+  const result = await down(f, runId);
+  assert.deepEqual(result.issues.map(({ code }) => code), ['CREATION_UNCERTAIN']);
+  assert.equal((await saved(f, runId)).resources[1].state, 'intent');
+  assert.deepEqual([...f.engine.objects.keys()], [ambiguous]);
+  assert.ok(!f.engine.calls.some((call) => call?.[0] === 'find'));
+});
+
+test('the marks lookup adopts exactly the intent\'s object, closes an empty intent, and leaves the rest uncertain', async (t) => {
+  const f = await fixture(t);
+  const find = f.engine.find.bind(f.engine);
+  // While the sending command is still alive it may adopt, and never closes: its request may be in flight.
+  f.engine.find = async () => [];
+  const { runId, known, ambiguous } = await lostReply(f);
+  const before = await saved(f, runId);
+  const intent = before.resources[1];
+  assert.deepEqual([before.status, intent.state, intent.id], ['stopping', 'intent', undefined]);
+  assert.deepEqual(removals(f.engine), [known]);
+
+  // Objects that are not the intent's: an older generation, another store, and another object of this run.
+  const own = marks(before, intent);
+  const foreign = [
+    { ...own, 'io.sandbox.generation': 'stale-generation' }, { ...own, 'io.sandbox.store': 'another-store' },
+    { ...own, 'io.sandbox.object': 'another-object' }, {},
+  ].map((labels, index) => ({ kind: 'container', id: 'foreign-' + index, labels }));
+  for (const item of foreign) f.engine.objects.set(item.id, item);
+  const untouched = () => {
+    assert.deepEqual(removals(f.engine), [known]);
+    assert.deepEqual([...f.engine.objects.keys()], [ambiguous, ...foreign.map(({ id }) => id)]);
+  };
+  const uncertain = async () => {
+    const { issues } = await down(f, runId);
+    assert.deepEqual(issues.map(({ code, name }) => [code, name]), [['CREATION_UNCERTAIN', objectName(before, intent)]]);
+    assert.equal((await saved(f, runId)).resources[1].state, 'intent');
+    untouched();
+  };
+
+  // Anything but one exact match is ambiguous: a failed lookup, a malformed reply, two objects with the
+  // marks, an object whose marks differ, and an ID the journal already holds.
+  const twin = { kind: 'container', id: 'twin', labels: { ...own } };
+  for (const reply of [
+    () => { throw new Error('lookup failed'); }, () => null, () => [f.engine.objects.get(ambiguous), twin],
+    () => [foreign[0]], () => [{ id: '', labels: own }], () => [{ id: known, labels: own }],
+  ]) {
+    f.engine.find = async () => reply();
+    await uncertain();
+  }
+  // A different engine is never asked.
+  f.engine.find = find;
+  f.engine.identity = 'fake:engine-two';
+  const calls = f.engine.calls.length;
+  assert.deepEqual((await down(f, runId)).issues.map(({ code }) => code), ['ENGINE_CHANGED', 'CREATION_UNCERTAIN']);
+  assert.deepEqual(f.engine.calls.slice(calls), ['identify']);
+  untouched();
+  f.engine.identity = before.engine;
+
+  // The lookup names one kind and the intent's four marks. Its one match is adopted, then removed by exact ID.
+  const lookups = [];
+  f.engine.find = (kind, labels) => { lookups.push([kind, labels]); return find(kind, labels); };
+  const { record, issues } = await down(f, runId);
+  assert.deepEqual(lookups, [['container', own]]);
+  assert.deepEqual(issues, []);
+  assert.equal(record.status, 'stopped');
+  assert.deepEqual(record.resources.map(({ id, state }) => [id, state]), [[known, 'removed'], [ambiguous, 'removed']]);
+  assert.deepEqual(removals(f.engine), [known, ambiguous]);
+  assert.deepEqual([...f.engine.objects.keys()], foreign.map(({ id }) => id));
+
+  // A later command closes an intent whose object does not exist. A run with no intent is never looked up.
+  f.engine.find = async () => [];
+  const second = await lostReply(f);
+  f.engine.objects.delete(second.ambiguous);
+  f.engine.find = find;
+  const closed = await down(f, second.runId);
+  assert.deepEqual([closed.issues, closed.record.status], [[], 'stopped']);
+  assert.deepEqual(closed.record.resources.map(({ logical, state }) => [logical, state]), [['bridge', 'removed']]);
+  const plain = await begin(f);
+  const prior = f.engine.calls.length;
+  assert.deepEqual((await down(f, plain.record.id)).issues, []);
+  assert.ok(!f.engine.calls.slice(prior).some((call) => call?.[0] === 'find'));
+  assert.deepEqual([...f.engine.objects.keys()], foreign.map(({ id }) => id));
+});
+
+// A run whose grant and journal name a provider instance of a test type. The registry reopens the same engine.
+async function recordedRun(t) {
+  const f = await fixture(t, compose, false);
+  await writeFile(join(f.tree, 'sandbox.yaml'), 'apiVersion: sandbox/v1alpha1\ninstance: {ttlSeconds: 5}\n');
+  f.authority.providers = {
+    runtime: { instance: 'fake-local', type: 'fake', version: '3.1.0', options: { socket: '/machine/fake.sock' } },
+    processes: { instance: 'native', type: 'native', version: '0.0.1', options: {} },
+  };
+  const { reviewId } = await reviewTrust({ tree: f.tree }, f.authority);
+  await enrollTrust({ tree: f.tree }, f.authority, reviewId);
+  const opened = [];
+  const registry = createRegistry('runtime', ['open']);
+  registry.register({
+    type: 'fake', workloads: 'container', capabilities: f.engine.capabilities(), locations: ['socket'],
+    open: (options) => { opened.push(options); return f.engine; },
+  });
+  registry.register({ type: 'native', workloads: 'native', capabilities: ['processes'], open: () => ({ inspect: async () => null }) });
+  const { record } = await begin(f);
+  // Cleanup gets no engine, only the store, the tree path and the registry of provider types.
+  const cleanup = { store: f.store, tree: f.tree, registry };
+  return { f, record, opened, registry, cleanup };
+}
+
+test('down and gc reopen the recorded provider from the journal alone, with no tree and no settings', async (t) => {
+  const { f, record, opened, cleanup } = await recordedRun(t);
+  const { downRun, collectRuns } = await import('../src/run/supervisor.js');
+  assert.deepEqual((await saved(f, record.id)).providers, f.authority.providers);
+  assert.equal(record.engine, 'fake:engine-one');
+  const expired = await begin(f);
+  await rm(f.tree, { recursive: true });
+
+  const result = await downRun({ ...cleanup, id: record.id });
+  assert.deepEqual([result.issues, result.record.status], [[], 'stopped']);
+  assert.deepEqual(opened, [{ socket: '/machine/fake.sock' }]);
+  assert.deepEqual(removals(f.engine), [record.resources[0].id]);
+
+  // gc does the same for each run it collects.
+  const collected = await collectRuns({ ...cleanup, apply: true, clock: () => now + 6000 });
+  assert.deepEqual(collected.candidates.map(({ id }) => id), [expired.record.id]);
+  assert.deepEqual(collected.results.map(({ issues, record: { status } }) => [issues, status]), [[[], 'stopped']]);
+  assert.equal(opened.length, 2);
+  assert.equal(f.engine.objects.size, 0);
+});
+
+test('a recorded engine that changed, moved off this machine or lost its type blocks removal and keeps the record', async (t) => {
+  const { f, record, opened, cleanup } = await recordedRun(t);
+  const { downRun, collectRuns } = await import('../src/run/supervisor.js');
+  const [{ id }] = record.resources;
+  const kept = async () => {
+    assert.deepEqual(removals(f.engine), []);
+    assert.ok(f.engine.objects.has(id));
+    const journal = await saved(f, record.id);
+    assert.deepEqual(journal.resources.map(({ state }) => state), ['recorded']);
+    return journal;
+  };
+
+  // The socket now answers as a different engine.
+  f.engine.identity = 'fake:engine-two';
+  const changed = await downRun({ ...cleanup, id: record.id });
+  assert.deepEqual(changed.issues.map(({ code }) => code), ['ENGINE_CHANGED']);
+  assert.equal((await kept()).status, 'stopping');
+  assert.deepEqual((await collectRuns({ ...cleanup, apply: true })).results.map(({ issues }) => issues.map(({ code }) => code)),
+    [['ENGINE_CHANGED']]);
+  await kept();
+  f.engine.identity = record.engine;
+
+  // The provider type is not installed any more.
+  const empty = createRegistry('runtime', ['open']);
+  await assert.rejects(downRun({ ...cleanup, registry: empty, id: record.id }), { code: 'PROVIDER_UNKNOWN' });
+  const report = await collectRuns({ ...cleanup, registry: empty, apply: true });
+  assert.deepEqual(report.results, [{ id: record.id, issues: [{ code: 'PROVIDER_UNKNOWN', message: 'Could not read or reconcile this run.' }] }]);
+
+  // A record that names a remote engine is refused before anything is opened.
+  const journal = await kept();
+  const count = opened.length;
+  for (const socket of ['tcp://192.0.2.7:2375', 'ssh://operator@example.invalid', 'example.invalid:2376']) {
+    journal.providers.runtime.options.socket = socket;
+    await writeFile(join(f.store, record.id + '.json'), JSON.stringify(journal));
+    await assert.rejects(downRun({ ...cleanup, id: record.id }), { code: 'PROVIDER_REMOTE' }, socket);
+  }
+  assert.equal(opened.length, count);
+  journal.providers.runtime.options.socket = '/machine/fake.sock';
+  await writeFile(join(f.store, record.id + '.json'), JSON.stringify(journal));
+  await kept();
+
+  // An engine the caller names, as `--docker-socket` does, is used in place of the recorded one. Its
+  // identity is still checked.
+  const other = Object.assign(new FakeEngine(), { identity: 'fake:engine-three' });
+  assert.deepEqual((await downRun({ ...cleanup, engine: other, id: record.id })).issues.map(({ code }) => code), ['ENGINE_CHANGED']);
+  assert.deepEqual((await downRun({ ...cleanup, engine: f.engine, id: record.id })).issues, []);
+  assert.equal(opened.length, count);
+  assert.deepEqual(removals(f.engine), [id]);
+});
+
+test('the run store refuses a malformed provider record and still loads a record without one', async (t) => {
+  const { f, record } = await recordedRun(t);
+  const { openRunStore } = await import('../src/run/store.js');
+  const store = await openRunStore(f.store);
+  const journal = await saved(f, record.id);
+  const { providers, ...old } = journal;
+  await store.save(old);
+  assert.equal((await store.read(record.id)).providers, undefined);
+  const runtime = providers.runtime;
+  for (const broken of [
+    [], { runtime: null }, { other: runtime }, { runtime: { ...runtime, instance: '' } }, { runtime: { ...runtime, type: 'Bad Type' } },
+    { runtime: { ...runtime, version: 3 } }, { runtime: { ...runtime, options: null } },
+    { runtime: { ...runtime, options: { socket: { path: '/x' } } } },
+  ]) {
+    await assert.rejects(async () => store.save({ ...journal, providers: broken }), { code: 'RUN_RECORD_INVALID' },
+      JSON.stringify(broken));
+  }
+  await store.save({ ...journal, providers: { runtime: { ...runtime, version: null } } });
+});
+
+// A daemon that holds one network. It answers the few Docker API calls that cleanup makes.
+async function fakeDaemon(t, network) {
+  const base = await mkdtemp(join(tmpdir(), 'wb-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const socket = join(base, 's');
+  const daemon = { socket, id: 'daemon-one', requests: [], present: true };
+  const server = createServer((request, response) => {
+    request.resume();
+    const path = decodeURIComponent(request.url);
+    daemon.requests.push(request.method + ' ' + path);
+    const reply = (status, body) => {
+      response.writeHead(status, { 'Content-Type': 'application/json' });
+      response.end(body === undefined ? undefined : JSON.stringify(body));
+    };
+    if (path === '/v1.48/info') {
+      return reply(200, { OSType: 'linux', ServerVersion: '28.0.0', OperatingSystem: 'Docker Desktop', ID: daemon.id });
+    }
+    if (path !== '/v1.48/networks/' + network.Id || !daemon.present) return reply(404, { message: 'absent' });
+    if (request.method === 'DELETE') daemon.present = false;
+    return request.method === 'DELETE' ? reply(204) : reply(200, network);
+  });
+  await new Promise((resolve) => server.listen(socket, resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return daemon;
+}
+
+const sbx = (f, args, env = {}) => new Promise((resolve) => {
+  execFile(process.execPath, [launcher, ...args, '--run-store', f.store, '--json'],
+    { cwd: f.base, env: { XDG_CONFIG_HOME: join(f.base, 'no-settings'), ...env }, encoding: 'utf8', timeout: 20_000 },
+    (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }));
+});
+
+test('CLI down and gc clean up from the journal: a record from before this change and a record that names its engine', async (t) => {
+  const f = await fixture(t, '', false);
+  const run = { id: '11111111-1111-4111-8111-111111111111', storeId: '22222222-2222-4222-8222-222222222222',
+    generation: '33333333-3333-4333-8333-333333333333' };
+  const resource = { kind: 'network', logical: 'bridge', token: '44444444-4444-4444-8444-444444444444', state: 'recorded',
+    name: 'workbench-run-11111111-1111-4111-8111-111111111111-44444444-4444-4444-8444-444444444444', id: 'ab'.repeat(32) };
+  const daemon = await fakeDaemon(t, { Id: resource.id, Labels: marks(run, resource) });
+  // The tree of the run is gone, and this machine has no settings file.
+  const tree = join(f.base, 'removed-checkout');
+  // The record as it was written before providers were journaled, field for field.
+  const old = {
+    version: 1, id: run.id, storeId: run.storeId, generation: run.generation, tree, revision: null, createdAt: now,
+    expiresAt: null, expireWhenTreeVanishes: false, status: 'unknown', engine: 'docker:daemon-one',
+    resources: [resource], processes: [],
+  };
+  const write = async (record) => {
+    await writeFile(join(f.store, '.store.json'), JSON.stringify({ version: 1, id: run.storeId, directory: await ownedDirectory(f.store, 'RUN_STORE') }),
+      { mode: 0o600 });
+    await writeFile(join(f.store, run.id + '.json'), JSON.stringify(record), { mode: 0o600 });
+    await writeFile(join(f.store, run.id + '.lock'), '', { mode: 0o600 });
+    daemon.present = true;
+    daemon.requests.length = 0;
+  };
+  const removed = () => daemon.requests.filter((line) => line.startsWith('DELETE'));
+  const down = (args = [], env) => sbx(f, ['down', run.id, '--tree', tree, ...args], env);
+
+  // An old record names no provider. With no settings it has no engine, and it stays.
+  await write(old);
+  const stranded = await down();
+  assert.equal(stranded.status, 1, stranded.stderr);
+  assert.deepEqual(JSON.parse(stranded.stdout).issues.map(({ code }) => code), ['ENGINE_UNAVAILABLE']);
+  assert.deepEqual(daemon.requests, []);
+  // `--docker-socket` names the engine, as before.
+  const flagged = await down(['--docker-socket', daemon.socket]);
+  assert.equal(flagged.status, 0, flagged.stderr);
+  assert.deepEqual(JSON.parse(flagged.stdout).record.resources.map(({ state }) => state), ['removed']);
+  assert.deepEqual(removed(), ['DELETE /v1.48/networks/' + resource.id]);
+  // So does a machine setting, which an old record falls back to.
+  await write(old);
+  await mkdir(join(f.base, 'settings', 'sbx'), { recursive: true });
+  await writeFile(join(f.base, 'settings', 'sbx', 'config.yaml'),
+    `apiVersion: sbx.config/v1alpha1\nproviders:\n  here: {type: docker, socket: ${daemon.socket}}\nbindings:\n  runtime: here\n`);
+  const settled = await down([], { XDG_CONFIG_HOME: join(f.base, 'settings') });
+  assert.equal(settled.status, 0, settled.stderr);
+  assert.equal(removed().length, 1);
+
+  // A new record names its engine. No flag, no settings and no tree are needed.
+  const recorded = { ...old, providers: {
+    runtime: { instance: 'docker-local', type: 'docker', version: '0.1.0-alpha.0', options: { socket: daemon.socket } },
+    processes: { instance: 'native', type: 'native', version: '0.1.0-alpha.0', options: {} },
+  } };
+  await write(recorded);
+  daemon.id = 'daemon-two';
+  const changed = await down();
+  assert.equal(changed.status, 1, changed.stderr);
+  assert.deepEqual(JSON.parse(changed.stdout).issues.map(({ code }) => code), ['ENGINE_CHANGED']);
+  assert.deepEqual(daemon.requests, ['GET /v1.48/info']);
+  daemon.id = 'daemon-one';
+  // Today's bindings point elsewhere. The journal still decides.
+  await writeFile(join(f.base, 'settings', 'sbx', 'config.yaml'),
+    'apiVersion: sbx.config/v1alpha1\nproviders:\n  away: {type: docker, socket: /nonexistent/sbx.sock}\nbindings:\n  runtime: away\n');
+  const collected = await sbx(f, ['gc', '--tree', tree, '--apply'], { XDG_CONFIG_HOME: join(f.base, 'settings') });
+  assert.equal(collected.status, 0, collected.stderr);
+  assert.deepEqual(JSON.parse(collected.stdout).results.map(({ issues, record: { status } }) => [issues, status]), [[[], 'stopped']]);
+  assert.deepEqual(removed(), ['DELETE /v1.48/networks/' + resource.id]);
+
+  await write(recorded);
+  const journaled = await down();
+  assert.equal(journaled.status, 0, journaled.stderr);
+  assert.deepEqual(JSON.parse(journaled.stdout).record.resources.map(({ state }) => state), ['removed']);
+  assert.deepEqual(removed(), ['DELETE /v1.48/networks/' + resource.id]);
+});
+
+test('the Docker backend finds by label and checks every mark of each result itself', async (t) => {
+  const { dockerBackend } = await import('../src/run/docker.js');
+  const base = await mkdtemp(join(tmpdir(), 'wb-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const socket = join(base, 's');
+  const own = { 'io.sandbox.store': 'store', 'io.sandbox.run': 'run', 'io.sandbox.generation': 'generation', 'io.sandbox.object': 'object' };
+  const [exact, loose] = ['a'.repeat(64), 'b'.repeat(64)];
+  const volume = 'workbench-run-11111111-1111-4111-8111-111111111111-44444444-4444-4444-8444-444444444444';
+  // The daemon's filter is not trusted: each reply also holds an object with one differing mark.
+  const other = { ...own, 'io.sandbox.generation': 'older' };
+  const replies = {
+    containers: [{ Id: exact, Labels: { ...own, extra: 'kept' } }, { Id: loose, Labels: other }],
+    networks: [{ Id: loose, Labels: other }, { Id: exact, Labels: own }],
+    volumes: { Volumes: [{ Name: volume, CreatedAt: '2026-01-01T00:00:00Z', Labels: own }, { Name: volume, Labels: other }] },
+  };
+  const seen = [];
+  const server = createServer((request, response) => {
+    request.resume();
+    const url = new URL(request.url, 'http://daemon.invalid');
+    seen.push([request.method, url.pathname, url.searchParams.get('all'), JSON.parse(url.searchParams.get('filters'))]);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(replies[url.pathname.split('/')[2]]));
+  });
+  await new Promise((resolve) => server.listen(socket, resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const engine = dockerBackend(socket);
+  t.after(() => engine.close());
+  const label = Object.entries(own).map(([key, value]) => `${key}=${value}`);
+
+  assert.deepEqual(await engine.find('container', own), [{ id: exact, labels: { ...own, extra: 'kept' } }]);
+  assert.deepEqual(await engine.find('network', own), [{ id: exact, labels: own }]);
+  assert.deepEqual(await engine.find('volume', own), [{ id: volume, stamp: '2026-01-01T00:00:00Z', labels: own }]);
+  assert.deepEqual(seen, [
+    ['GET', '/v1.48/containers/json', '1', { label }], ['GET', '/v1.48/networks', null, { label }],
+    ['GET', '/v1.48/volumes', null, { label }],
+  ]);
+  // A lookup always names marks and a known kind, and an ID that is not exact is not returned.
+  await assert.rejects(engine.find('container', {}), { code: 'ENGINE_RESPONSE' });
+  await assert.rejects(engine.find('image', own), { code: 'ENGINE_RESPONSE' });
+  replies.networks = [{ Id: 'short', Labels: own }];
+  await assert.rejects(engine.find('network', own), { code: 'ENGINE_RESPONSE' });
+  assert.equal(seen.length, 4);
 });

@@ -39,8 +39,9 @@ removes what it creates, also after a failed test. Run it against the in-memory 
 SBX_TEST_DOCKER=1 SBX_TEST_DOCKER_SOCKET=/var/run/docker.sock node --test test/conformance.test.js
 ```
 
-One case is marked `todo`: an object created just before a crash is reported and left in place,
-because the contract has no lookup by ownership marks.
+A runtime that declares `find` is also tested on its lookup by ownership marks. An object created
+just before a crash is then adopted from its intent's marks and removed, and objects outside the
+journal stay. Without `find`, that object is reported and left in place.
 
 ## Source reader
 

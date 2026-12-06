@@ -18,6 +18,9 @@ function grantPath(store, family) {
 }
 
 const invalidGrant = () => deny('TRUST_POLICY', 'The machine grant is invalid or uses an unsupported version.');
+const providersValid = (providers) => providers === undefined || (providers !== null && typeof providers === 'object' &&
+  Object.values(providers).every((entry) => typeof entry?.type === 'string' &&
+    (entry.version === null || typeof entry.version === 'string')));
 const pathsValid = (xs) => Array.isArray(xs) && xs.every((x) => typeof x === 'string' && x.startsWith('/'));
 
 export async function readGrant(store, family) {
@@ -43,7 +46,7 @@ export async function readGrant(store, family) {
   if (policy?.version !== 1 || digest(policy.family) !== digest(family) || !policy.launcher ||
       !Array.isArray(policy.linkedRoots) || !pathsValid(policy.linkedRoots.map((root) => root?.path)) ||
       !pathsValid(policy.executableDirs) || !Array.isArray(policy.capabilities) ||
-      policy.capabilities.some((row) => !row?.kind || !row.scope) ||
+      policy.capabilities.some((row) => !row?.kind || !row.scope) || !providersValid(policy.providers) ||
       grant.grantId !== digest(policy)) invalidGrant();
   if (!sameIdentity(store, policy.store)) deny('TRUST_STORE', 'The grant belongs to a different grant store.');
   return grant;

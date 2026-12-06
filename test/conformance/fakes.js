@@ -27,7 +27,7 @@ export class FakeEngine {
   #port = 20_000;
 
   capabilities() {
-    return ['containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs'];
+    return ['containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs', 'find'];
   }
 
   async identify() {
@@ -61,6 +61,14 @@ export class FakeEngine {
     this.calls.push(['inspect', id]);
     const item = this.objects.get(id);
     return item?.kind === kind ? item : null;
+  }
+
+  async find(kind, marks) {
+    this.calls.push(['find', kind]);
+    if (this.offline) throw Object.assign(new Error('Unavailable'), { code: 'ENGINE_UNAVAILABLE' });
+    return [...this.objects.values()].filter((item) => item.kind === kind &&
+      Object.entries(marks).every(([key, value]) => item.labels?.[key] === value))
+      .map(({ id, stamp, labels }) => ({ id, ...(stamp !== undefined && { stamp }), labels }));
   }
 
   #confirm(kind, id, expected) {

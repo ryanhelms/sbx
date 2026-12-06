@@ -366,9 +366,16 @@ A shared repo file may name an instance or a type. It may not hold `providers`,
 and no binding may carry options such as a socket, context, host or executable
 path. sbx refuses such a file with `PROVIDER_LOCATION`. A checkout can ask but
 can't grant. The shared file must be a regular file at its fixed path.
-A symbolic link is refused. `down` and `gc` read the machine file and the
-tree's private file, and nothing inside the checkout. So nothing a checkout
-holds can block or redirect cleanup.
+A symbolic link is refused. `down` and `gc` read nothing inside the checkout,
+so nothing a checkout holds can block or redirect cleanup. They follow the run
+journal, not today's bindings. See [Run journals and cleanup](#run-journals-and-cleanup).
+
+**Local engines only.** An engine location must be on this machine. For Docker
+that is an absolute path to a Unix socket. A location that reads as a remote
+address, such as `tcp://host:2375`, `ssh://host` or `host:2376`, is refused with
+`PROVIDER_REMOTE`. This holds in settings, for `--docker-socket` and for a
+location recorded in a run journal. Docker over TCP is refused even on
+loopback. No setting allows a remote engine.
 
 ```sh
 sbx providers ls                     # ports, types, instances, and what is bound from which layer
@@ -391,6 +398,7 @@ accept `--tree`, `--profile` and `--docker-socket`.
 | `PROVIDER_UNKNOWN` | A binding or a bound instance names a type that isn't registered. |
 | `PROVIDER_CAPABILITY` | The bound provider can't fill the port, or lacks something the plan needs. |
 | `PROVIDER_LOCATION` | The shared repo file defines an instance, or a binding carries options. |
+| `PROVIDER_REMOTE` | An instance, a flag or a run journal names an engine that is not on this machine. |
 | `SETTINGS_SCOPE` | `defaults` appears outside the machine file. |
 | `INVALID_SETTINGS`, `UNSUPPORTED_VERSION` | A file breaks the schema, or an instance's options break its type's schema. |
 | `SETTING_NOT_FOUND` | `config explain` was given a setting that doesn't exist. |
@@ -443,6 +451,27 @@ Changes to reviewed capabilities such as images, mounts, command arguments,
 typed input values, or writable paths require review when they leave its scope.
 Image scope uses exact reference strings. Use a digest reference when approval
 must select immutable image content.
+
+The grant also records the provider behind each port the plan uses: `runtime`
+for containers and `processes` for native programs. It records the provider's
+type and version. A built-in provider has the package version. `trust review`
+lists them under `providers`, with the instance this machine resolved:
+
+```json
+"providers": {
+  "runtime": { "type": "docker", "version": "0.1.0-alpha.0", "instance": "docker-local" },
+  "processes": { "type": "native", "version": "0.1.0-alpha.0", "instance": "native" }
+}
+```
+
+`up` and `trust check` fail with `TRUST_PROVIDER` when the resolved type or
+version differs from the grant. Review and enroll again to accept it. The
+instance name and its socket path are facts about one machine. They are shown
+and not pinned, so the same grant fits a machine that names its engine
+differently. The trust commands resolve providers from the settings files and
+`--profile`. A grant made before providers were recorded has no `providers`
+field. It stands for the built-in `docker` and `native` types. New reviews of
+an unchanged plan get a new review ID, because the grant now holds this field.
 
 In CI, trusted setup supplies the installation and grant directory outside the
 tested checkout. Run `trust check` without a terminal for versioned JSON and a
@@ -497,10 +526,33 @@ container output when the engine logging driver supports reading it.
 `down` and `gc` read the journal directly, so they also work after an overlay
 edit or grant revocation. Use the recorded canonical tree path if the tree has
 vanished. GC previews eligible runs by default and rechecks eligibility under
-the run lock for `--apply`. Unreachable engines leave cleanup pending. A create
-that Docker refuses with a client error is dropped from the journal. If no reply
-reached the journal, or the engine failed, the object may exist: cleanup reports
-the intent on every pass and leaves that object alone. Container and network cleanup use full
+the run lock for `--apply`. Unreachable engines leave cleanup pending.
+
+**Cleanup follows the journal, not today's settings.** At `up` the journal
+records the provider behind each port: the instance name, type, version and the
+options that reach it on this machine, such as the socket path. It also records
+the engine identity. `down` and `gc` reopen that provider from the record. They
+don't need the tree, the settings files or `--docker-socket`, and changing your
+bindings can't strand a run. Before anything is removed, the engine must report
+the recorded identity. If it doesn't, nothing is removed, the run reports
+`ENGINE_CHANGED` and its record stays. A record whose provider type is no longer
+installed fails with `PROVIDER_UNKNOWN` and also stays. `--docker-socket` still
+works as an explicit override, and the identity check applies to it too. A run
+recorded before this field existed has no provider in its journal. For it,
+`down` and `gc` use `--docker-socket` or the machine and private settings, as
+before. The machine's settings files must still parse.
+
+A create that Docker refuses with a client error is dropped from the journal.
+If no reply reached the journal, or the engine failed, the object may exist.
+Each intent is written with its own ownership marks: store, run, generation and
+object. Cleanup asks the engine for objects of that kind with exactly those
+marks. One exact match is adopted into the journal and removed like any
+recorded object. No match closes the intent, but only in a later command, since
+the command that sent the create may still have it in flight. Any other answer
+stays `CREATION_UNCERTAIN` and nothing is touched. This lookup is used for
+nothing else. sbx never searches an engine for objects to remove. An engine
+with no such lookup reports the intent on every pass and leaves the object
+alone. Container and network cleanup use full
 Docker IDs. Docker uses `Name` as the local volume key. The supervisor allocates
 an opaque key and verifies the returned key, creation time and ownership labels
 before removal. Docker exposes inspection and deletion as separate operations.
