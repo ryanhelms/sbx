@@ -175,6 +175,8 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
   }
 
   return {
+    type: 'docker',
+    capabilities: () => ['containers', 'networks', 'volumes', 'images', 'publish', 'exec', 'state', 'logs'],
     close: () => agent.destroy(),
     async identify() {
       if (identity !== undefined) return identity;

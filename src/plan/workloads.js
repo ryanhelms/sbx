@@ -1,7 +1,7 @@
 import { environment } from '../compose/environment.js';
 import { isExpression } from '../compose/fields.js';
-import { readCompose } from '../compose/reader.js';
 import { inventoryVersion } from '../inventory.js';
+import { readSource } from '../sources/index.js';
 import { entries, fail, own, projectPath } from './config.js';
 
 const nonLiteral = (value) => isExpression(value) || (typeof value === 'string' && value.includes('$$'));
@@ -47,12 +47,10 @@ export async function createInventory(tree, config, requestedCompose) {
   if (source?.kind === 'compose' && source.path !== undefined) {
     await projectPath(tree.root, source.path, 'file', config.at('source', 'path'));
   }
-  let discovered;
-  if (source?.kind === 'overlay') {
-    discovered = { source: { kind: 'overlay', path: config.file }, workloads: [], storage: [] };
-  } else {
-    discovered = await readCompose(tree.root, requestedCompose ?? source?.path, { redactErrors: true });
-  }
+  const discovered = await readSource(tree.root, {
+    kind: source?.kind ?? 'compose', path: requestedCompose ?? source?.path, configFile: config.file,
+    location: source ? config.at('source') : undefined,
+  }, { redactErrors: true });
   const { workloads } = discovered;
   const ids = new Set(workloads.map(({ id }) => id));
   const origins = new Map(workloads.map(({ id }) => [id, 'compose']));

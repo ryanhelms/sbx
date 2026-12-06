@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://sbx.invalid/schema/recipe-v1alpha1.json",
+  "title": "sbx image recipe",
+  "description": "Safe local defaults for one official container image. A recipe is data: it can generate test values and name a seeder, never store a secret.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "image", "generated"],
+  "properties": {
+    "apiVersion": { "const": "recipe/v1alpha1" },
+    "image": {
+      "description": "Official image name without registry, tag or digest, such as postgres.",
+      "type": "string", "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+    },
+    "generated": {
+      "description": "Environment keys the recipe fills with fresh random test values when the source leaves them unset.",
+      "type": "array", "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["key", "bytes", "encoding"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "bytes": { "type": "integer", "minimum": 1, "maximum": 1024 },
+          "encoding": { "enum": ["hex", "base64", "base64url"] }
+        }
+      }
+    },
+    "seeder": {
+      "description": "The seeder type that can fill this image's database, such as postgres.",
+      "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"
+    }
+  }
+}

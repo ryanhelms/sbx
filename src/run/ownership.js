@@ -4,6 +4,7 @@ import { opendir, readlink } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { endianness } from 'node:os';
 import { promisify } from 'node:util';
+import { createRegistry } from '../providers/registry.js';
 
 export const ownershipCode = 'ENDPOINT_OWNERSHIP';
 const exec = promisify(execFile);
@@ -203,10 +204,21 @@ async function darwinOwnership({ guard, monitor }, port, signal) {
   return owners.every((owner) => holders.has(owner));
 }
 
+// The EvidenceSource port: proof that a listening port belongs to the run's own process group.
+// Each source answers for one platform. An engine that forwards ports itself, such as a cluster,
+// can register a source that reports its own evidence.
+export const evidenceSources = createRegistry('evidence', ['listenerOwned']);
+evidenceSources.register({ type: 'linux', listenerOwned: linuxOwnership });
+evidenceSources.register({ type: 'darwin', listenerOwned: darwinOwnership });
+
+// Other platforms keep the earlier fallback. Doctor reports them as unsupported before a run.
+export function evidenceSource(platform = process.platform) {
+  return evidenceSources.get(platform === 'linux' ? 'linux' : 'darwin').listenerOwned;
+}
+
 // A lookup starts system tools or walks procfs, which is too slow to repeat for every request.
 // `maxAge` lets a caller accept a success observed that recently. Without it the observation is new.
-export function listenerVerifier(read = process.platform === 'linux' ? linuxOwnership : darwinOwnership,
-  now = () => performance.now()) {
+export function listenerVerifier(read = evidenceSource(), now = () => performance.now()) {
   const inFlight = new WeakMap();
   const candidates = new WeakMap();
   const confirmed = new WeakMap();

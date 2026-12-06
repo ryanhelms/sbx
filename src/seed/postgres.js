@@ -1,13 +1,12 @@
 import { performance } from 'node:perf_hooks';
 import { RunError } from '../run/errors.js';
-import { GenerationError, generateRows, maxTableRows, maxTotalRows, orderTables, tableKey } from './generate.js';
+import { GenerationError, maxTableRows } from './generate.js';
+import { maxTables, seedWith } from './steps.js';
 
-const maxTables = 256;
 const maxStatement = 96 * 1024; // One argv element must also fit the Linux exec limit.
 const defaultJobMs = 120_000;
 const maxJobMs = 600_000;
 const loginName = /^[A-Za-z_][A-Za-z0-9_-]{0,62}$/;
-const sqlstate = /^[0-9A-Z]{5}$/;
 
 function sqlString(value) {
   if (typeof value !== 'string' || value.includes('\0')) throw new GenerationError('SEED_INVALID_VALUE');
@@ -270,100 +269,24 @@ function psql(settings, execute, signal, timeoutMs) {
 }
 
 const foreign = (table) => table.kind === 'f' || table.foreignDescendant;
-const noProcess = (table, rule, partitionPolicy) => {
-  if (rule?.app) return { status: 'app' };
-  if (rule?.skip !== undefined) return { status: 'skipped', reason: 'SEED_CONFIG_SKIP' };
-  if (foreign(table)) return { status: 'skipped', reason: 'SEED_FOREIGN_TABLE' };
-  if (table.partition) return { status: 'skipped', reason: 'SEED_PARTITION_CHILD' };
-  if (partitionPolicy.has(table.oid)) return { status: 'skipped', reason: 'SEED_PARTITION_POLICY' };
-};
 
-export async function seedDatabase(settings, report, execute, signal, timeoutMs) {
-  const query = psql(settings, execute, signal, timeoutMs);
-  const model = await query(catalogSQL(settings.schemas));
-  if (!Array.isArray(model) || model.length > maxTables) {
-    throw new RunError('SEED_CATALOG_LIMIT', 'Seed jobs support at most 256 catalog tables including referenced tables.');
-  }
-  const byKey = new Map(model.map((table) => [tableKey(table.schema, table.name), table]));
-  const selected = model.filter((table) => !table.external);
-  if (!selected.length) {
-    throw new RunError('SEED_NO_TABLES', 'No table was found in the seed schemas. Run the seed after the app creates them.');
-  }
-  const out = new Map();
-  for (const table of selected) {
-    const entry = { schema: table.schema, table: table.name, status: 'skipped', reason: 'SEED_INTERRUPTED' };
-    out.set(table, entry);
-    report.tables.push(entry);
-  }
-  report.tables.sort((a, b) => a.schema < b.schema ? -1 : a.schema > b.schema ? 1 :
-    a.table < b.table ? -1 : a.table > b.table ? 1 : 0);
-  const overrides = new Map();
-  for (const [key, rule] of Object.entries(settings.tables)) {
-    const matches = selected.filter(({ schema, name }) => schema + '.' + name === key);
-    if (matches.length !== 1) {
-      throw new RunError('SEED_TABLE_UNKNOWN', 'A seed rule must identify exactly one table in the selected schemas.');
-    }
-    overrides.set(matches[0], rule);
-  }
-  const partitionPolicy = new Set([...overrides.keys()].flatMap(({ ancestors }) => ancestors ?? []));
-  const pending = [];
-  let explicitFailed = false;
-  for (const table of selected) {
-    const rule = overrides.get(table);
-    const outcome = noProcess(table, rule, partitionPolicy);
-    if (outcome) {
-      const entry = out.get(table);
-      delete entry.reason;
-      Object.assign(entry, outcome);
-      if (rule?.rows !== undefined) explicitFailed = true;
-    } else pending.push(table);
-  }
-  const order = orderTables(pending);
-  const cache = new Map();
-  let written = 0;
-  for (const table of order) {
-    const entry = out.get(table);
-    const rule = overrides.get(table);
-    const count = rule?.rows ?? settings.rows;
-    try {
-      signal.throwIfAborted();
-      if (await query(existsSQL(table))) {
-        Object.assign(entry, { status: 'skipped', reason: 'SEED_NOT_EMPTY' });
-      } else if (written + count > maxTotalRows) {
-        Object.assign(entry, { status: 'skipped', reason: 'SEED_TOTAL_LIMIT' });
-      } else {
-        const keys = [];
-        for (const fk of table.foreignKeys ?? []) {
-          const target = byKey.get(tableKey(fk.schema, fk.table));
-          const key = JSON.stringify([fk.schema, fk.table, fk.references]);
-          if (target && target !== table && !foreign(target)) {
-            if (!cache.has(key)) cache.set(key, await query(keysSQL(target, fk.references)));
-            keys.push(cache.get(key));
-          } else keys.push([]);
-        }
-        const rows = generateRows(table, count, report.seed, keys);
-        const result = await query(tableSQL(table, rows));
-        if (result.status === 'seeded' && result.rows === count) {
-          delete entry.reason;
-          Object.assign(entry, { status: 'seeded', rows: count });
-          written += count;
-          cache.clear();
-        } else if (result.status === 'existing') {
-          Object.assign(entry, { status: 'skipped', reason: 'SEED_NOT_EMPTY' });
-        } else if (result.status === 'unsafe') {
-          Object.assign(entry, { status: 'skipped', reason: 'SEED_UNSAFE_TABLE' });
-        } else if (result.status === 'refused' && sqlstate.test(result.sqlstate)) {
-          Object.assign(entry, { status: 'skipped', reason: 'SEED_REFUSED', sqlstate: result.sqlstate,
-            ...(typeof result.constraint === 'string' && Buffer.byteLength(result.constraint) <= 63 &&
-              { constraint: result.constraint }) });
-        } else throw new RunError('SEED_RESPONSE', 'PostgreSQL did not return the expected table result.');
-      }
-    } catch (error) {
-      if (!(error instanceof GenerationError) && error.code !== 'SEED_QUERY') throw error;
-      Object.assign(entry, { status: 'skipped', reason: error instanceof GenerationError ? error.code : 'SEED_REFUSED',
-        ...(error.sqlstate && { sqlstate: error.sqlstate }) });
-    }
-    if (entry.status !== 'seeded' && rule?.rows !== undefined) explicitFailed = true;
-  }
-  if (explicitFailed) throw new RunError('SEED_TABLE_FAILED', 'At least one table with an explicit row count could not be seeded.');
+// Extension point 4: the PostgreSQL dialect. It reaches the database only through the engine's exec,
+// running psql over the container's Unix socket. It never opens a host port.
+export const postgresSeeder = Object.freeze({
+  type: 'postgres',
+  label: 'PostgreSQL',
+  connect: psql,
+  catalog: (query, settings) => query(catalogSQL(settings.schemas)),
+  hasRows: (query, table) => query(existsSQL(table)),
+  keys: (query, table, columns) => query(keysSQL(table, columns)),
+  insert: (query, table, rows) => query(tableSQL(table, rows)),
+  readable: (table) => !foreign(table),
+  excluded(table) {
+    if (foreign(table)) return 'SEED_FOREIGN_TABLE';
+    if (table.partition) return 'SEED_PARTITION_CHILD';
+  },
+});
+
+export function seedDatabase(settings, report, execute, signal, timeoutMs) {
+  return seedWith(postgresSeeder, settings, report, execute, signal, timeoutMs);
 }

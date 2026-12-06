@@ -24,6 +24,7 @@ const usage = `Usage:
   ${commandName} logs <run-id> [--run-store <directory>] [--tree <directory>]
   ${commandName} down [<run-id>] [--run-store <directory>] [--tree <directory>] [--docker-socket <path>]
   ${commandName} gc [--run-store <directory>] [--tree <directory>] [--docker-socket <path>] [--apply]
+  ${commandName} recipes
 
 Grant store defaults to ~/.${commandName}-grants. Run store defaults to ~/.${commandName}-runs.
 Use ${commandName} ls to find the run ID when several runs match a tree.
@@ -67,7 +68,8 @@ try {
     const invalidSeed = values.seed !== undefined && (command !== 'up' ||
       !/^-?\d+$/.test(values.seed) || !Number.isSafeInteger(Number(values.seed)));
     if (!validPositionals || invalidSeed ||
-        !['inventory', 'doctor', 'init', 'validate', 'plan', 'trust', 'up', 'ls', 'logs', 'logins', 'check', 'down', 'gc'].includes(command) ||
+        !['inventory', 'doctor', 'init', 'validate', 'plan', 'trust', 'up', 'ls', 'logs', 'logins', 'check', 'down', 'gc', 'recipes'].includes(command) ||
+        (command === 'recipes' && Object.keys(values).some((name) => name !== 'json')) ||
         invalidRun || (values.apply && command !== 'gc') || (values.all && (command !== 'ls' || values.tree)) ||
         invalidTrust || Object.values(values).flat().includes('') || (command !== 'plan' && values.explain) ||
         (command !== 'init' && values.write) || (command === 'inventory' && (values.config || values.profile))) {
@@ -75,7 +77,10 @@ try {
     }
     if (values.seed !== undefined) values.seed = Number(values.seed);
     let result;
-    if (command === 'inventory') {
+    if (command === 'recipes') {
+      const { listRecipes } = await import('../src/recipes/index.js');
+      result = listRecipes();
+    } else if (command === 'inventory') {
       result = await readInventory({ tree: values.tree, compose: values.compose });
     } else if (isDoctor) {
       const { doctor } = await import('../src/run/doctor.js');

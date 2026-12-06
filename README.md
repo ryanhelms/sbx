@@ -89,6 +89,28 @@ after approval.
 | `redis` | Use the image defaults. The recipe has no generated environment inputs. |
 | `postgres` | Generate a 24-byte hex test password under `POSTGRES_PASSWORD` when Compose and the overlay leave the key undeclared. A declared source key still needs an environment decision. |
 
+Recipes are data files in `src/recipes/builtin/`, checked against
+[`schema/recipe-v1alpha1.json`](schema/recipe-v1alpha1.json). A recipe can also
+name the seeder for its database. `sbx recipes` lists each recipe, where it came
+from and which seeder it names.
+
+## Extension points
+
+Four parts of sbx are tied to one tool. Each now sits behind a small port with a
+registry, so a new tool adds a provider instead of editing the core.
+
+| Extension point | Registry | Built-in providers | Contract |
+| --- | --- | --- | --- |
+| Source reader | `sourceReaders` in `src/sources/index.js` | `compose`, `overlay` | `read(root, request, options)` returns `{ source, workloads, storage }` |
+| Recipes | `recipeProviders` in `src/recipes/index.js` | `builtin` | `recipes()` returns schema-checked recipe data |
+| Runtime | `runtimeProviders` in `src/run/providers.js` | `docker`, `native` | `open(options)` returns an engine with `capabilities()` |
+| Seeder | `seeders` in `src/seed/index.js` | `postgres` | Dialect methods. The shared steps live in `src/seed/steps.js`. |
+| Ownership evidence | `evidenceSources` in `src/run/ownership.js` | `linux`, `darwin` | `listenerOwned(handle, port, signal)` |
+
+`sbx doctor` compares the plan's needs with the engine's capabilities and
+reports `PROVIDER_CAPABILITY` with the missing items. Only built-in providers
+load today. Loading providers from settings needs its own trust rules first.
+
 In the overlay-free [kiln fixture](test/fixtures/kiln/compose.yaml), the plan
 classifies `kiln` and `glaze` as containers. `kiln` waits for `glaze` to be
 healthy, maps target port 8090 to an assigned port on `127.0.0.1`, and keeps
