@@ -25,7 +25,7 @@ function capabilities(workloads, listeners, routes, checks, jobs) {
       id, cwd, executable: argv[0], endpoint, watch,
     })),
     listeners, routes,
-    jobs: jobs.filter(({ status }) => !['inactive', 'skipped'].includes(status)),
+    jobs: jobs.filter(({ seed, status }) => seed || !['inactive', 'skipped'].includes(status)),
     probes: active.filter(({ probe }) => probe).map(({ id, probe }) => ({ id, probe })),
     checks: checks.map(({ id, argv, url, authenticated, mutating }) => ({ id, executable: argv?.[0]?.value, url, authenticated, mutating })),
   };
@@ -56,7 +56,8 @@ export async function compilePlan({ tree = process.cwd(), compose, config: reque
   }
   const inputs = await compileInputs(config, workspace.root);
   const listeners = readListeners(config);
-  const values = valueCompiler(plans, inputs, listeners);
+  const identities = Object.keys(config.data.identities ?? {}).sort();
+  const values = valueCompiler(plans, inputs, listeners, new Set(identities));
   classifyEnvironment(inventory, plans, config, makeEnvironmentRules(inventory, config), defaults, issues, values);
   if (issues.length && !draft) {
     const error = new DiscoveryError('UNCOVERED', 'Workload or environment classification is incomplete.', issues[0].location);
@@ -85,7 +86,7 @@ export async function compilePlan({ tree = process.cwd(), compose, config: reque
       expireWhenTreeVanishes: config.data.instance?.expireWhenTreeVanishes,
       listeners: [...listeners.values()],
     },
-    routes, checks, jobs,
+    routes, checks, jobs, ...(identities.length && { identities }),
     capabilities: capabilities(workloads, [...listeners.values()], routes, checks, jobs),
   };
 }

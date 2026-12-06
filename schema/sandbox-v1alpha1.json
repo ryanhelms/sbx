@@ -19,6 +19,11 @@
     "environment": { "type": "array", "items": { "$ref": "#/definitions/rule" } },
     "profiles": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/profile" } },
     "inputs": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/input" } },
+    "identities": {
+      "type": "object", "maxProperties": 32,
+      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$" },
+      "additionalProperties": { "type": "object", "additionalProperties": false }
+    },
     "jobs": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/job" } },
     "instance": { "$ref": "#/definitions/instance" },
     "routes": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/route" } },
@@ -234,9 +239,47 @@
         "sensitive": { "type": "boolean" }
       }
     },
-    "job": {
-      "type": "object", "additionalProperties": false, "required": ["argv", "stage"],
+    "seedLogin": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,62}$" },
+    "seedRows": { "type": "integer", "minimum": 0, "maximum": 1000 },
+    "seed": {
+      "type": "object", "additionalProperties": false, "required": ["database", "user", "name"],
       "properties": {
+        "database": { "$ref": "#/definitions/id" },
+        "user": { "$ref": "#/definitions/seedLogin" },
+        "name": { "$ref": "#/definitions/seedLogin" },
+        "schemas": {
+          "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[^\\u0000]+$" },
+          "default": ["public"]
+        },
+        "seed": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "default": 1 },
+        "rows": { "$ref": "#/definitions/seedRows", "default": 10 },
+        "tables": {
+          "type": "object", "maxProperties": 256,
+          "propertyNames": { "type": "string", "minLength": 3, "maxLength": 127 },
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "skip": { "$ref": "#/definitions/text" }, "app": { "const": true },
+              "rows": { "$ref": "#/definitions/seedRows" }
+            },
+            "oneOf": [{ "required": ["skip"] }, { "required": ["app"] }, { "required": ["rows"] }]
+          }
+        }
+      }
+    },
+    "job": {
+      "type": "object", "additionalProperties": false, "required": ["stage"],
+      "oneOf": [
+        { "required": ["argv"], "not": { "required": ["seed"] } },
+        {
+          "required": ["seed"],
+          "properties": { "stage": { "enum": ["beforeReady", "afterReady"] } },
+          "not": { "anyOf": [{ "required": ["argv"] }, { "required": ["cwd"] }, { "required": ["environment"] }] }
+        }
+      ],
+      "properties": {
+        "seed": { "$ref": "#/definitions/seed" },
         "argv": { "$ref": "#/definitions/argv" },
         "cwd": { "$ref": "#/definitions/text" },
         "environment": { "$ref": "#/definitions/env" },

@@ -3,7 +3,7 @@ import { projectPath } from '../plan/config.js';
 import { deny, digest, resolveExecutable } from './identity.js';
 
 const denialCodes = {
-  image: 'TRUST_IMAGE', mount: 'TRUST_MOUNT', build: 'TRUST_BUILD', path: 'TRUST_PATH', input: 'TRUST_INPUT',
+  seed: 'TRUST_SEED', image: 'TRUST_IMAGE', mount: 'TRUST_MOUNT', build: 'TRUST_BUILD', path: 'TRUST_PATH', input: 'TRUST_INPUT',
   executable: 'TRUST_EXECUTABLE', network: 'TRUST_NETWORK', alias: 'TRUST_NETWORK',
   publication: 'TRUST_NETWORK', endpoint: 'TRUST_NETWORK', listener: 'TRUST_NETWORK', route: 'TRUST_NETWORK',
 };
@@ -55,6 +55,8 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
     ttlSeconds: plan.instance.ttlSeconds, expireWhenTreeVanishes: plan.instance.expireWhenTreeVanishes,
   });
 
+  for (const id of plan.identities ?? []) add('identity', id, { domain: 'example.test' });
+
   for (const [id, input] of Object.entries(inputs)) {
     if (input.type !== 'file') {
       add('input', id, { type: input.type }, input.location, { default: input.default, values: input.values });
@@ -94,8 +96,14 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
   }
 
   for (const { id, stage, enabledBy, onFailure, timeoutMs, consumers, ...job } of capabilities.jobs) {
-    const { location } = workloads.get(id);
+    const { location, dependencies } = workloads.get(id);
     add('job', id, { stage, enabledBy, onFailure, timeoutMs, consumers }, location);
+    if (job.seed) {
+      const { tables, ...settings } = job.seed;
+      const needs = dependencies.map(({ location, ...edge }) => edge);
+      add('seed', id, { ...settings, needs, tables: Object.fromEntries(Object.entries(tables).map(([name, rule]) =>
+        [name, rule.skip === undefined ? rule : { skip: true }])) }, location, tables);
+    }
     for (const field of ['inputs', 'exclude', 'outputs']) {
       for (const path of job[field] ?? []) {
         add('path', id, { use: `job.${field}`, path: await pathAt(path, 'path', location, true) }, location);

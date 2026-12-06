@@ -52,9 +52,9 @@ export async function compileInputs(config, root) {
   return inputs;
 }
 
-export function valueCompiler(plans, inputs, listeners) {
+export function valueCompiler(plans, inputs, listeners, identities) {
   function invalid(location) {
-    fail('INVALID_REFERENCE', 'Use a declared input, endpoint or output reference available to this consumer.', location);
+    fail('INVALID_REFERENCE', 'Use a declared input, identity, endpoint or output reference available to this consumer.', location);
   }
 
   function portFor(target, field) {
@@ -68,12 +68,20 @@ export function valueCompiler(plans, inputs, listeners) {
     const simple = new RegExp(`^(inputs|env|fixture)\\.(${id})$`).exec(path);
     const endpoint = new RegExp(`^(services|listeners)\\.(${id})\\.(hostPort|host|port|origin)$`).exec(path);
     const output = new RegExp(`^services\\.(${id})\\.outputs\\.(${id})$`).exec(path);
+    const identity = /^identities\.([A-Za-z0-9_-]+)\.(username|email|password)$/.exec(path);
     let type;
     let target;
     let phase;
     let field;
     let namespace;
-    if (simple) {
+    if (identity) {
+      [, target, field] = identity;
+      if (options.inputsOnly || !caller || !identities.has(target) ||
+          (field === 'password' && !options.identityPassword)) invalid(location);
+      namespace = 'identities';
+      phase = 'identity';
+      type = 'string';
+    } else if (simple) {
       [, namespace, field] = simple;
       if (namespace === 'inputs') {
         type = inputs.get(field)?.type;

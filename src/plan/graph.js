@@ -2,7 +2,7 @@ import { fail } from './config.js';
 import { isSelected } from './workloads.js';
 
 export function runnable(plan) {
-  return plan && ['native', 'container'].includes(plan.run);
+  return plan && ['native', 'container', 'seed'].includes(plan.run);
 }
 
 export function checkCycles(nodes, edgesFor, code, message) {

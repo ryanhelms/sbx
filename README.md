@@ -370,3 +370,92 @@ The opt-in test uses the preloaded image, checks the gateway and the direct
 publication, and prints the IDs it creates and verifies removed. The gateway
 tests use the `openssl` executable to generate a temporary CA and key and pass
 the CA explicitly to test clients.
+
+## Seed Postgres and create test logins
+
+Start a fresh Postgres container in the run and have your app run its
+migrations first. Add this to the overlay, substituting your existing
+database workload and migration job IDs. The database role must be able
+to connect without a password over the container's local socket.
+
+```yaml
+identities:
+  lark: {}
+
+jobs:
+  populate:
+    stage: beforeReady
+    needs: [migrate]
+    seed:
+      database: kiln
+      user: wren
+      name: shale
+      schemas: [public]
+      seed: 1
+      rows: 10
+      tables:
+        public.ledger: { skip: "The audit collector owns this table" }
+        public.accounts: { app: true }
+        public.folios: { rows: 25 }
+  create-login:
+    stage: afterReady
+    needs: [populate]
+    argv: [node, scripts/create-test-login.js]
+    environment:
+      LOGIN: "${identities.lark.username}"
+      LOGIN_EMAIL: "${identities.lark.email}"
+      LOGIN_PASSWORD: "${identities.lark.password}"
+```
+
+The app's `create-test-login.js` job stores the password using the app's
+own password handling. The same references work in a service's `addEnv`
+or environment bindings and an argv check's `environment`. Identity IDs
+use up to 48 ASCII letters, digits, underscores or hyphens and start with
+a letter or digit. The username is the ID, the email ends in
+`@example.test`, and a new random password is generated for every run.
+Use `sbx logins <run-id> --tree <directory>` to view the run's logins.
+Pass `--run-store` if you used a custom store. Cleanup removes the
+credentials.
+
+Review and approve the seed job as part of `sbx trust review` and enrollment.
+`sbx up --seed 42` changes the generated data without a new grant. Defaults
+are seed 1, schema `public` and 10 rows per table. A seed job has a
+1,000-row limit per table, a 10,000-row limit overall, a 256-table catalog
+limit, a 96 KiB limit per SQL command, and a 120-second default deadline
+that `timeoutMs` can raise to 600 seconds. A statement waits at most 5
+seconds for a lock, so a table your running app holds is reported as refused. A job that finds no table in its
+schemas fails with `SEED_NO_TABLES`; check that it runs after the migration.
+The `seeds` field in the `up` output and run record
+shows what was seeded, skipped, or left to the app. A table with existing
+rows is left alone and its keys are available for references. An explicit
+row count that cannot be filled fails the job unless `onFailure: warn`
+is set. An unrecognized table override is a job error.
+
+The generator targets ordinary Postgres columns and keys. Generated numbers
+are positive. Each insert runs with `search_path` set to the table's schema
+and then `public`, so triggers can use unqualified names. Database
+defaults such as `now()`, identity and sequence values, generated columns,
+and data supplied by the app can vary between runs. Test passwords always
+vary. Foreign tables and partition trees containing them are skipped.
+Partition children are populated through their eligible parent only. A
+table override on a child prevents seeding through its parent.
+Arrays receive empty values. System schemas, views, arbitrary custom types,
+expression and partial unique indexes, arbitrary CHECK and exclusion constraints, and required foreign-key cycles
+are outside the generator's support. PostgreSQL can still refuse a table
+and the report records the refusal without row values.
+
+The image must provide `psql`, and PostgreSQL must accept a passwordless
+local connection over `/var/run/postgresql` on port 5432. The job reports
+`SEED_PSQL_UNAVAILABLE` or `SEED_PASSWORD_REQUIRED` when those prerequisites
+are missing. The seeder uses
+the database container started by the run. Remote servers and cloning an
+existing database are outside its scope.
+
+Run engine-independent tests with `npm test`. On an explicitly accepted
+local Docker socket with the test images already loaded, run the opt-in
+Docker tests with:
+
+```sh
+SBX_TEST_DOCKER=1 SBX_TEST_DOCKER_SOCKET=/var/run/docker.sock \
+  node --test test/docker.test.js test/seed.test.js
+```

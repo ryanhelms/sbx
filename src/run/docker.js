@@ -1,5 +1,6 @@
 import { Agent, request } from 'node:http';
 import { createConnection } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isAbsolute } from 'node:path';
 import { DiscoveryError } from '../errors.js';
 import { RunError } from './errors.js';
@@ -30,6 +31,19 @@ function demultiplex(data) {
     offset = end;
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+function execOutput(bytes) {
+  const streams = { 1: [], 2: [] };
+  for (let offset = 0; offset < bytes.length;) {
+    if (offset + 8 > bytes.length || bytes.readUIntBE(offset + 1, 3) !== 0 ||
+        ![1, 2, 3].includes(bytes[offset])) throw unexpected();
+    const end = offset + 8 + bytes.readUInt32BE(offset + 4);
+    if (end > bytes.length) throw unexpected();
+    streams[bytes[offset] === 1 ? 1 : 2].push(bytes.subarray(offset + 8, end));
+    offset = end;
+  }
+  return { stdout: Buffer.concat(streams[1]).toString('utf8'), stderr: Buffer.concat(streams[2]).toString('utf8') };
 }
 
 export function dockerBackend(socketPath = '/var/run/docker.sock') {
@@ -80,6 +94,51 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
         });
       });
       req.on('error', (error) => reject(error instanceof RunError ? error : unavailable()));
+      req.end(body);
+    });
+  }
+
+  function attachExec(path, signal) {
+    return new Promise((resolve, reject) => {
+      const body = JSON.stringify({ Detach: false, Tty: false });
+      let stream;
+      const abort = () => stream?.destroy(unavailable());
+      const req = request({
+        socketPath, path: api + path, method: 'POST', agent: false, signal,
+        headers: { Connection: 'Upgrade', Upgrade: 'tcp',
+          'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+      });
+      req.on('upgrade', (response, socket, head) => {
+        stream = socket;
+        const chunks = [];
+        let size = 0;
+        socket.once('error', (error) => reject(error instanceof RunError ? error : unavailable()));
+        socket.once('close', () => {
+          signal.removeEventListener('abort', abort);
+          reject(unavailable());
+        });
+        if (response.statusCode !== 101) return socket.destroy(unexpected());
+        function receive(chunk) {
+          size += chunk.length;
+          if (size > maxResponse) socket.destroy(unexpected());
+          else chunks.push(chunk);
+        }
+        receive(head);
+        socket.on('data', receive);
+        socket.once('end', () => {
+          try { resolve(execOutput(Buffer.concat(chunks))); }
+          catch (error) { reject(error); }
+          socket.destroy();
+        });
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+      });
+      req.once('response', (response) => {
+        response.destroy();
+        reject(new RunError(response.statusCode === 500 ? 'ENGINE_EXEC_START' : 'ENGINE_OPERATION',
+          'Docker refused to attach to the recorded exec.'));
+      });
+      req.once('error', () => reject(unavailable()));
       req.end(body);
     });
   }
@@ -177,6 +236,33 @@ export function dockerBackend(socketPath = '/var/run/docker.sock') {
       return { id: value.Id };
     },
     inspect,
+    async exec(id, expected, argv, { timeoutMs = 10_000, signal } = {}) {
+      const attempt = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+      const container = await confirm('container', id, expected);
+      if (!container?.running) throw new RunError('OWNERSHIP_MISMATCH', 'The recorded container is no longer running.');
+      attempt.throwIfAborted();
+      const { value: created } = await apiRequest('POST', objectPath('container', id) + '/exec', {
+        Cmd: argv, AttachStdout: true, AttachStderr: true, AttachStdin: false, Tty: false,
+        // Clear loader settings before the exec process (including env itself) starts.
+        Env: ['LD_PRELOAD=', 'LD_LIBRARY_PATH=', 'LD_AUDIT=', 'GLIBC_TUNABLES=', 'LC_ALL=C'],
+      }, [201]);
+      attempt.throwIfAborted();
+      if (!fullId.test(created?.Id)) throw unexpected();
+      const path = '/exec/' + created.Id;
+      // Docker upgrades this stream on a separate connection. Its only target is
+      // the exec ID returned by the pinned daemon for the verified container.
+      const output = await attachExec(path + '/start', attempt);
+      while (!attempt.aborted) {
+        const { value } = await apiRequest('GET', path + '/json', undefined, [200]);
+        if (value?.ID !== created.Id || value.ContainerID !== id || typeof value.Running !== 'boolean') throw unexpected();
+        if (!value.Running) {
+          if (!Number.isInteger(value.ExitCode)) throw unexpected();
+          return { ...output, code: value.ExitCode };
+        }
+        await delay(20, undefined, { signal: attempt });
+      }
+      attempt.throwIfAborted();
+    },
     async logs(id, expected) {
       if (!(await confirm('container', id, expected))) return '';
       const { value } = await apiRequest('GET', objectPath('container', id) +

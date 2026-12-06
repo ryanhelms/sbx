@@ -30,6 +30,36 @@ export function openRunLog(path) {
   };
 }
 
+export function redactLogStream(append, passwords) {
+  if (!passwords.length) return append;
+  const tokens = passwords.map((password) => Buffer.from(password));
+  const keep = Math.max(...tokens.map(({ length }) => length)) - 1;
+  const marker = Buffer.from('[redacted]');
+  let pending = Buffer.alloc(0);
+  function write(chunk, flush = false) {
+    const data = Buffer.concat([pending, chunk]);
+    const limit = Math.max(0, data.length - (flush ? 0 : keep));
+    let offset = 0;
+    while (offset < limit) {
+      let next = limit;
+      let size = 0;
+      for (const token of tokens) {
+        const found = data.indexOf(token, offset);
+        if (found !== -1 && found < next) {
+          next = found;
+          size = token.length;
+        }
+      }
+      append(data.subarray(offset, next));
+      if (size) append(marker);
+      offset = next + size;
+    }
+    pending = data.subarray(offset);
+  }
+  write.flush = () => write(Buffer.alloc(0), true);
+  return write;
+}
+
 export async function readRunLog({ store: path, tree: input, id }) {
   const tree = await scopedTree(input);
   const store = await openRunStore(path, { roots: [tree] });

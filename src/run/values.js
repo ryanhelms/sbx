@@ -14,6 +14,13 @@ export function references(data) {
 
 export function runtimeValues(plan, workloads, endpoints, listeners = new Map(), fixtures = new Map()) {
   const generated = new Map();
+  function generate(id, bytes, encoding) {
+    if (!generated.has(id)) generated.set(id, randomBytes(bytes).toString(encoding));
+    return generated.get(id);
+  }
+  const identities = Object.fromEntries((plan.identities ?? []).map((id) => [id, {
+    username: id, email: id + '@example.test', password: generate(Symbol(id), 24, 'base64url'),
+  }]));
   const string = (setting, location) => {
     if (String(setting).includes('\0')) unsupported('Runtime values cannot contain a NUL byte.', location);
     return String(setting);
@@ -21,8 +28,7 @@ export function runtimeValues(plan, workloads, endpoints, listeners = new Map(),
   function value(data, caller, location) {
     if (data.kind === 'literal') return data.value;
     if (data.kind === 'generated') {
-      if (!generated.has(data.id)) generated.set(data.id, randomBytes(data.bytes).toString(data.encoding));
-      return generated.get(data.id);
+      return generate(data.id, data.bytes, data.encoding);
     }
     if (data.kind === 'template') {
       return data.parts.map((part) => typeof part === 'string' ? part : reference(part, caller, location)).join('');
@@ -31,6 +37,7 @@ export function runtimeValues(plan, workloads, endpoints, listeners = new Map(),
   }
   function reference(data, caller, location) {
     const workload = workloads.get(data.target);
+    if (data.phase === 'identity') return identities[data.target][data.field];
     if (data.phase === 'input') {
       const input = plan.inputs[data.field];
       return input.type === 'file' ? join(plan.inventory.tree.root, input.default) : input.default;
@@ -65,7 +72,7 @@ export function runtimeValues(plan, workloads, endpoints, listeners = new Map(),
     throw new RunError('RESOURCE_MISSING', 'A required run value is unavailable.', { location });
   }
   return {
-    value,
+    value, identities,
     argv: (argv, workload) => argv?.map((arg) => string(value(arg, workload, workload.location), workload.location)),
     environment: (workload) => Object.fromEntries(workload.environment.filter(({ action }) => action !== 'drop')
       .map(({ key, value: data, location }) => [key, string(value(data, workload, location), location)])),

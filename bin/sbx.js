@@ -17,9 +17,10 @@ const usage = `Usage:
   ${commandName} trust check [--grant-store <directory>] [--tree <directory>] [--config <file>] [--profile <name>]
   ${commandName} trust revoke [--grant-store <directory>] [--tree <directory>]
   ${commandName} up [--grant-store <directory>] [--run-store <directory>] [--tree <directory>] [--config <file>]
-      [--profile <name>] [--docker-socket <path>]
+      [--profile <name>] [--docker-socket <path>] [--seed <number>]
   ${commandName} ls [--run-store <directory>] [--tree <directory> | --all]
   ${commandName} check [<run-id>] [--run-store <directory>] [--tree <directory>]
+  ${commandName} logins [<run-id>] [--run-store <directory>] [--tree <directory>]
   ${commandName} logs <run-id> [--run-store <directory>] [--tree <directory>]
   ${commandName} down [<run-id>] [--run-store <directory>] [--tree <directory>] [--docker-socket <path>]
   ${commandName} gc [--run-store <directory>] [--tree <directory>] [--docker-socket <path>] [--apply]
@@ -33,7 +34,7 @@ const options = {
   'grant-store': { type: 'string' }, 'linked-root': { type: 'string', multiple: true },
   'exec-dir': { type: 'string', multiple: true },
   'run-store': { type: 'string' }, 'docker-socket': { type: 'string' }, apply: { type: 'boolean' },
-  all: { type: 'boolean' },
+  all: { type: 'boolean' }, seed: { type: 'string' },
   json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
 };
 
@@ -48,7 +49,7 @@ try {
     const isTrust = command === 'trust';
     const isDoctor = command === 'doctor';
     const isCleanup = command === 'down' || command === 'gc';
-    const isRun = isCleanup || ['up', 'ls', 'logs', 'check'].includes(command);
+    const isRun = isCleanup || ['up', 'ls', 'logs', 'logins', 'check'].includes(command);
     const review = ['review', 'enroll'].includes(action);
     const trustFlags = values['linked-root'] || values['exec-dir'];
     const invalidTrust = isTrust
@@ -60,16 +61,19 @@ try {
         (values['docker-socket'] && !isCleanup && command !== 'up')
       : values['run-store'] || (!isDoctor && values['docker-socket']);
     const expectsAction = isTrust || command === 'logs';
-    const acceptsRunId = command === 'check' || command === 'down';
+    const acceptsRunId = ['check', 'down', 'logins'].includes(command);
     const validPositionals = expectsAction ? positionals.length === 2
       : positionals.length === 1 || (acceptsRunId && positionals.length === 2);
-    if (!validPositionals ||
-        !['inventory', 'doctor', 'init', 'validate', 'plan', 'trust', 'up', 'ls', 'logs', 'check', 'down', 'gc'].includes(command) ||
+    const invalidSeed = values.seed !== undefined && (command !== 'up' ||
+      !/^-?\d+$/.test(values.seed) || !Number.isSafeInteger(Number(values.seed)));
+    if (!validPositionals || invalidSeed ||
+        !['inventory', 'doctor', 'init', 'validate', 'plan', 'trust', 'up', 'ls', 'logs', 'logins', 'check', 'down', 'gc'].includes(command) ||
         invalidRun || (values.apply && command !== 'gc') || (values.all && (command !== 'ls' || values.tree)) ||
         invalidTrust || Object.values(values).flat().includes('') || (command !== 'plan' && values.explain) ||
         (command !== 'init' && values.write) || (command === 'inventory' && (values.config || values.profile))) {
       throw new DiscoveryError('INVALID_ARGUMENT', usage);
     }
+    if (values.seed !== undefined) values.seed = Number(values.seed);
     let result;
     if (command === 'inventory') {
       result = await readInventory({ tree: values.tree, compose: values.compose });
@@ -104,13 +108,13 @@ try {
     ? {
       code: argumentError ? 'INVALID_ARGUMENT' : error.code,
       message: argumentError ? usage : error.message, location: error.location, issues: error.issues,
-      runId: error.runId, step: error.step, log: error.log, exitCode: error.exitCode,
+      runId: error.runId, step: error.step, log: error.log, exitCode: error.exitCode, seeds: error.seeds,
     }
     : command === 'inventory'
       ? { code: 'DISCOVERY_FAILED', message: 'Could not complete inventory discovery.' }
       : command === 'trust'
         ? { code: 'TRUST_FAILED', message: 'Could not complete the trust operation.' }
-        : ['down', 'gc', 'up', 'ls', 'logs', 'check'].includes(command)
+        : ['down', 'gc', 'up', 'ls', 'logs', 'logins', 'check'].includes(command)
           ? { code: 'RUN_FAILED', message: 'Could not complete the run operation.' }
         : { code: 'PLAN_FAILED', message: 'Could not complete plan compilation.' };
   console.error(JSON.stringify({ version: inventoryVersion, error: problem }));

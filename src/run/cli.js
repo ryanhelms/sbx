@@ -4,6 +4,7 @@ import { defaultGrantStore, defaultRunStore } from '../stores.js';
 import { checkRun } from './checks.js';
 import { dockerBackend } from './docker.js';
 import { RunError } from './errors.js';
+import { readRunLogins } from './logins.js';
 import { readRunLog } from './logs.js';
 import { processAdapter } from './processes.js';
 import { listRuns, runWorkloads } from './runtime.js';
@@ -29,6 +30,7 @@ export async function runCommand(command, values, id, launcher, onReady) {
     return beforeFirstRun(command, values);
   }
   if (command === 'ls') return listRuns(options);
+  if (command === 'logins') return readRunLogins(options);
   if (command === 'logs') return readRunLog(options);
   if (command === 'check') return checkRun(options);
 
@@ -50,7 +52,7 @@ export async function runCommand(command, values, id, launcher, onReady) {
           { runId: record.id, log: record.summary?.log, issues });
         if (reported) return undefined;
         const { id, generation, revision, status } = record;
-        return { version: runVersion, id, generation, revision, status };
+        return { version: runVersion, id, generation, revision, status, seeds: record.summary?.seeds };
       } finally {
         process.off('SIGINT', cancel);
         process.off('SIGTERM', cancel);

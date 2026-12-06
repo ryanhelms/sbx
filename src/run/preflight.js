@@ -28,7 +28,7 @@ function protectSources(plan, root, workloads, builds) {
 }
 
 export function prepareRuntime(plan, executables, engine) {
-  const workloads = new Map(plan.workloads.filter(({ active, run }) => active && ['native', 'container'].includes(run))
+  const workloads = new Map(plan.workloads.filter(({ active, run }) => active && ['native', 'container', 'seed'].includes(run))
     .map((workload) => [workload.id, workload]));
   const jobs = new Map(plan.jobs.filter(({ status }) => status !== 'inactive').map((job) => [job.id, job]));
   const paths = new Map(executables.map(({ id, phase, path }) => [phase + ':' + id, path]));
@@ -96,6 +96,11 @@ export function prepareRuntime(plan, executables, engine) {
     const { id, location, endpoint, probe } = workload;
     const job = jobs.get(id);
     if (job?.status === 'conditional') unsupported('Set a default for the conditional job input.', location);
+    if (job?.seed) {
+      if (completed.has(job.seed.database)) unsupported('The seed database container must keep running.', location);
+      if (!engine?.exec) unsupported('Seeding requires container exec on the accepted local engine.', location);
+      continue;
+    }
     if (workload.role === 'job' && endpoint) unsupported('A one-shot native job cannot publish an endpoint.', location);
     if (workload.role === 'job' && fixtureFields(workload).length) unsupported('Fixture exports require a long-running workload.', location);
     if (workload.run === 'container') {

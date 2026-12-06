@@ -48,10 +48,18 @@ function inventoryReport(inventory) {
   };
 }
 
+function reportJobs(jobs) {
+  return jobs.map((job) => job.seed ? { ...job, seed: { ...job.seed,
+    tables: Object.fromEntries(entries(job.seed.tables).map(([name, rule]) =>
+      [name, rule.skip === undefined ? rule : { skip: redacted }])),
+  } } : job);
+}
+
 export function planReport(plan, explain) {
   const { inventory, workloads, inputs, instance, checks, capabilities, issues, ...fields } = plan;
   return {
     ...fields,
+    jobs: reportJobs(fields.jobs),
     ...(explain ? { inventory: inventoryReport(inventory) } : {}),
     workloads: workloads.map(({
       origin, argv, argvData, entrypoint, probe, endpoint, outputs, outputValues, environment, ...workload
@@ -73,6 +81,7 @@ export function planReport(plan, explain) {
     })),
     capabilities: {
       ...capabilities,
+      jobs: reportJobs(capabilities.jobs),
       native: capabilities.native.map((scope) => ({ ...scope, executable: redacted, endpoint: redactEndpoint(scope.endpoint) })),
       listeners: capabilities.listeners.map(redactListener),
       probes: capabilities.probes.map(({ id, probe }) => ({ id, probe: redactProbe(probe) })),
