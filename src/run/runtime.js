@@ -1,5 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { openRunStore } from '../store/index.js';
 import { openControl } from './control.js';
 import { RunError } from './errors.js';
 import { listenerVerifier, ownershipCode } from './ownership.js';
@@ -12,7 +13,7 @@ import { startControl } from './stages/lifecycle.js';
 import { launchListeners } from './stages/listeners.js';
 import { awaitReadiness, checkDependencies, health } from './stages/readiness.js';
 import { start } from './stages/start.js';
-import { openRunStore, runVersion, scopedTree } from './store.js';
+import { runVersion, scopedTree } from './store.js';
 import { superviseRun } from './supervisor.js';
 
 export function publicRun(record, now) {

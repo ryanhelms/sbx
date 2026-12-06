@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { DiscoveryError } from '../errors.js';
+import { secretSource } from '../secrets/index.js';
 import { RunError } from './errors.js';
 
 export function unsupported(message, location) {
@@ -12,24 +12,17 @@ export function references(data) {
   return data?.kind === 'template' ? data.parts.filter((part) => typeof part !== 'string') : [];
 }
 
-export function runtimeValues(plan, workloads, endpoints, listeners = new Map(), fixtures = new Map()) {
-  const generated = new Map();
-  function generate(id, bytes, encoding) {
-    if (!generated.has(id)) generated.set(id, randomBytes(bytes).toString(encoding));
-    return generated.get(id);
-  }
-  const identities = Object.fromEntries((plan.identities ?? []).map((id) => [id, {
-    username: id, email: id + '@example.test', password: generate(Symbol(id), 24, 'base64url'),
-  }]));
+// `secrets` is one opened secret source. It makes every generated value and test login of the run.
+export function runtimeValues(plan, workloads, endpoints, listeners = new Map(), fixtures = new Map(),
+  secrets = secretSource().open()) {
+  const identities = Object.fromEntries((plan.identities ?? []).map((id) => [id, secrets.login(id)]));
   const string = (setting, location) => {
     if (String(setting).includes('\0')) unsupported('Runtime values cannot contain a NUL byte.', location);
     return String(setting);
   };
   function value(data, caller, location) {
     if (data.kind === 'literal') return data.value;
-    if (data.kind === 'generated') {
-      return generate(data.id, data.bytes, data.encoding);
-    }
+    if (data.kind === 'generated') return secrets.value(data);
     if (data.kind === 'template') {
       return data.parts.map((part) => typeof part === 'string' ? part : reference(part, caller, location)).join('');
     }

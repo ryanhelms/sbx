@@ -1,9 +1,10 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { openRunStore } from '../store/index.js';
 import { callControl } from './control.js';
 import { RunError } from './errors.js';
 import { publicRun } from './runtime.js';
-import { openRunStore, runVersion, scopedTree, selectRun } from './store.js';
+import { runVersion, scopedTree, selectRun } from './store.js';
 
 const eventLimit = 256 * 1024;
 const statusTimeout = 2_000;

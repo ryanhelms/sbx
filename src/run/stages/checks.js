@@ -1,8 +1,6 @@
-import { httpAssertion } from '../checks.js';
+import { checkType, runCheck } from '../../checks/index.js';
 import { RunError } from '../errors.js';
 import { ownershipCode } from '../ownership.js';
-import { problem } from '../probes.js';
-import { references } from '../values.js';
 import { startProcess, waitCommand } from './commands.js';
 import { configurationStillApproved } from './lifecycle.js';
 import { endpointFor } from './listeners.js';
@@ -24,34 +22,25 @@ export async function executeChecks(ctx, batchSignal) {
   const checks = [];
   for (const check of plan.checks) {
     batchSignal.throwIfAborted();
-    const deadline = AbortSignal.timeout(checkTimeout(check.timeoutMs));
+    const timeoutMs = checkTimeout(check.timeoutMs);
+    const deadline = AbortSignal.timeout(timeoutMs);
     const attempt = AbortSignal.any([batchSignal, deadline]);
     let result;
     try {
-      if (check.argv) {
-        const direct = new Set([...check.argv, ...Object.values(check.environment)].flatMap(references)
-          .filter(({ phase, target }) => phase === 'hostEndpoint' && workloads.get(target)?.run === 'native')
-          .map(({ target }) => target));
-        for (const id of direct) {
-          // No endpoint means the workload is gone or not ready; a lost one throws its own code.
-          if (!await endpointFor(ctx, id, 0)) throw problem('CHECK_UNAVAILABLE', id);
-        }
-        const workload = { id: check.id, location: check.location, cwd: '.',
-          environment: Object.entries(check.environment).map(([key, value]) => ({ key, value, location: check.location })) };
-        const child = await startProcess(ctx, workload, 'check', values.argv(check.argv, workload), {}, attempt);
-        const exit = await waitCommand(ctx, child, checkTimeout(check.timeoutMs), attempt);
-        result = exit?.code === 0 ? { exitCode: 0 }
-          : exit ? { code: 'CHECK_EXIT', exitCode: exit.code } : { code: 'CHECK_TIMEOUT' };
-      } else {
-        result = await httpAssertion(check, values, ({ phase, target }) =>
-          phase === 'listener' ? listeners.get(target) : endpointFor(ctx, target, 0), attempt, run);
-      }
+      result = await runCheck(check, {
+        values, workloads, run, signal: attempt, timeoutMs,
+        target: ({ phase, target }) => (phase === 'listener' ? listeners.get(target) : endpointFor(ctx, target, 0)),
+        endpoint: (id) => endpointFor(ctx, id, 0),
+        start: (workload, argv) => startProcess(ctx, workload, 'check', argv, {}, attempt),
+        wait: (child) => waitCommand(ctx, child, timeoutMs, attempt),
+      });
     } catch (error) {
       batchSignal.throwIfAborted();
       result = { code: [ownershipCode, 'CHECK_BODY_LIMIT'].includes(error.code) ? error.code :
         deadline.aborted ? 'CHECK_TIMEOUT' : 'CHECK_UNAVAILABLE' };
     }
-    checks.push({ id: check.id, kind: check.argv ? 'argv' : 'http', status: result.code ? 'failed' : 'passed',
+    const kind = checkType(check) === 'command' ? 'argv' : 'http';
+    checks.push({ id: check.id, kind, status: result.code ? 'failed' : 'passed',
       ...result, ...(result.code && { location: check.location }) });
   }
   run.emit('check', { checks: checks.map(({ id, status, code }) => ({ id, status, code })) });

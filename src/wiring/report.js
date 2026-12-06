@@ -1,15 +1,19 @@
+import { checkRunners } from '../checks/index.js';
 import { DiscoveryError } from '../errors.js';
+import { imageSources } from '../images/index.js';
 import { recipeProviders } from '../recipes/index.js';
 import { RunError } from '../run/errors.js';
 import { evidenceSources } from '../run/ownership.js';
+import { secretSources } from '../secrets/index.js';
 import { seeders } from '../seed/index.js';
 import { sourceReaders } from '../sources/index.js';
+import { stores } from '../store/index.js';
 import { isLocated, layerOrder, loadWiring, openInstance, ports, resolvePort } from './index.js';
 
 export const wiringVersion = 1;
 
 // Ports that settings cannot bind yet. They are listed so the result names every extension point.
-const fixedPorts = [sourceReaders, recipeProviders, seeders, evidenceSources];
+const fixedPorts = [sourceReaders, recipeProviders, seeders, evidenceSources, imageSources, secretSources, checkRunners, stores];
 const fileLayers = ['global', 'shared', 'private'];
 
 const files = ({ settings }) => fileLayers.filter((layer) => settings.paths[layer])

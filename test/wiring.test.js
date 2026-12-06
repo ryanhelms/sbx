@@ -438,6 +438,8 @@ test('providers ls lists every port, its types, the instances and where each bin
   assert.deepEqual(listed.ports.map(({ port, configurable, types }) => [port, configurable, types.join()]), [
     ['runtime', true, 'docker,kubernetes,podman'], ['processes', true, 'native'], ['source reader', false, 'compose,overlay'],
     ['recipe', false, 'builtin,repo'], ['seeder', false, 'mysql,postgres,sqlite'], ['evidence', false, 'darwin,linux'],
+    ['image source', false, 'preloaded'], ['secret source', false, 'generated'], ['check runner', false, 'command,http'],
+    ['store', false, 'local-files'],
   ]);
   assert.deepEqual(listed.ports[0].bound, {
     instance: 'podman-c', type: 'podman', binding: { type: 'podman' }, located: true, supported: false,

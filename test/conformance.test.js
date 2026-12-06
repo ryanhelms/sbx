@@ -1,14 +1,22 @@
 import { readFileSync } from 'node:fs';
+import { checkRunners } from '../src/checks/index.js';
+import { imageSources } from '../src/images/index.js';
 import { recipeProviders } from '../src/recipes/index.js';
 import { evidenceSources } from '../src/run/ownership.js';
 import { runtimeProviders } from '../src/run/providers.js';
+import { secretSources } from '../src/secrets/index.js';
 import { seeders } from '../src/seed/index.js';
+import { stores } from '../src/store/index.js';
+import { checkConformance, commandCases, httpCases } from './conformance/checks.js';
 import { evidenceConformance } from './conformance/evidence.js';
 import { FakeEngine } from './conformance/fakes.js';
+import { imageConformance } from './conformance/images.js';
 import { recipeConformance } from './conformance/recipes.js';
 import { runtimeConformance } from './conformance/runtime.js';
+import { secretConformance } from './conformance/secrets.js';
 import { postgresDialect, seederConformance } from './conformance/seeder.js';
 import { sourceConformance } from './conformance/source.js';
+import { storeConformance } from './conformance/store.js';
 
 // Runtime port.
 const fake = new FakeEngine();
@@ -124,3 +132,16 @@ seederConformance('postgres', { seeder: seeders.get('postgres'), dialect: postgr
 
 // Evidence port. Only the source for this platform can run.
 for (const type of evidenceSources.types()) evidenceConformance(type, { source: evidenceSources.get(type) });
+
+// Image port.
+for (const type of imageSources.types()) imageConformance(type, { source: imageSources.get(type) });
+
+// Secret port.
+for (const type of secretSources.types()) secretConformance(type, { source: secretSources.get(type) });
+
+// Check port. Each runner brings the cases for its own kind of check.
+checkConformance('http', { runner: checkRunners.get('http'), cases: httpCases });
+checkConformance('command', { runner: checkRunners.get('command'), cases: commandCases });
+
+// Store port.
+for (const type of stores.types()) storeConformance(type, { provider: stores.get(type) });
