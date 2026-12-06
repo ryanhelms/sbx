@@ -83,6 +83,156 @@ reads the JSON can check it first.
 `init` prints a draft overlay and any unresolved decisions. `init --write`
 creates `sandbox.yaml` without overwriting an existing file.
 
+## Detecting facts from repo files
+
+`sbx detect [--tree <directory>] [--app <directory>]` reads the files a repo
+already holds and prints what they say about running it. It writes nothing and
+runs nothing. Detection happens only when you ask for it. `inventory`, `plan`
+and the other commands work as before.
+
+Small **detectors** each read one kind of file and report **facts**. A fact is
+one claim with its source:
+
+```json
+{"kind": "service-need", "service": "postgres", "version": "16", "image": "postgres:16",
+ "tier": "declared", "detector": "github-actions-services",
+ "source": {"file": ".github/workflows/ci.yml", "line": 14, "quote": "image: postgres:16"}}
+```
+
+The fact kinds are `workload`, `start-command`, `test-command`, `build-command`,
+`setup-command`, `port`, `runtime-version`, `service-need`, `environment-key`,
+`migration-job`, `seed-job`, `health-path`, `package-manager`, `framework` and
+`compose-file`. An `environment-key` fact holds a key name. No fact has a field
+for an environment value. Commands and quotes have inline `KEY=value` pairs and
+URL passwords replaced with `[redacted]`.
+
+Every fact has one of four trust tiers, highest first:
+
+| Tier | Meaning |
+| --- | --- |
+| `declared` | The file says how to run the app. |
+| `configured` | Build or framework settings show commands, versions or tools. |
+| `inferred` | A dependency suggests a backing service. |
+| `suggested` | Prose or a guess. No built-in detector uses this tier yet. |
+
+| Detector | Tier | Files | Facts |
+| --- | --- | --- | --- |
+| `compose` | declared | `compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml` at the root | Workloads, images, commands, port targets, environment key names, and a service need for an image a recipe knows. It uses the reader that `inventory` uses. |
+| `dev-containers` | declared | `.devcontainer/devcontainer.json`, `.devcontainer.json` | Image or Dockerfile, runtimes from the image and from `features`, `forwardPorts`, the linked Compose file, `postCreateCommand` as a setup command, and `containerEnv` and `remoteEnv` key names. Comments and trailing commas are allowed. |
+| `github-actions-services` | declared, configured | `.github/workflows/*.yml`, `*.yaml` | Declared: each `jobs.*.services` image, its ports and its `env` key names. Configured: versions from `setup-node`, `setup-python`, `setup-go`, `setup-java`, `setup-dotnet`, `setup-ruby`, `setup-bun`, `setup-deno` and `pnpm/action-setup`. |
+| `gitlab-ci-services` | declared, configured | `.gitlab-ci.yml` | Declared: `services` at the top, under `default` and in jobs, and `variables` key names. Configured: the runtime of an `image` such as `python:3.12`. |
+| `package-manifests` | configured, inferred | `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Gemfile`, `Cargo.toml` | Configured: `dev` or `start`, `test` and `build` scripts as `npm run <name>` commands, `engines.node`, `packageManager`, runtime versions and frameworks. Inferred: a client library such as `pg`, `mysql2` or `ioredis` as a service need. |
+| `lockfile-hints` | inferred | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `Gemfile.lock`, `go.sum`, `Cargo.lock` | The package manager, and client libraries as service needs. |
+| `procfile` | declared | `Procfile`, `Procfile.dev` | One workload and start command per process type. `web` also gets a port read from `PORT`. |
+
+An image is named after its recipe, so `postgres:16` in CI and `pg` in a
+lockfile describe the same `postgres` service. An image without a recipe is
+named after the image itself. The app described by the root folder is the
+workload `web`. An image or version written as an expression, such as a CI
+matrix value, is left out.
+
+### Merge rules
+
+- Facts with the same kind and subject describe one thing and are merged.
+- The highest tier wins. Lower facts are kept under `overridden`, each with its
+  source and `agrees: true` or `false`.
+- Facts in the winning tier that agree share one result and all of their `evidence`.
+- Facts in the winning tier that disagree become a decision with the code
+  `DETECT_CONFLICT`. It lists each candidate and its evidence. The fact stays in
+  the list with the disputed fields named under `conflicts` and left empty. sbx
+  never picks one.
+- `inferred` and `suggested` facts carry `review: true`. A person must accept them.
+- The output order is fixed and doesn't depend on the order of files or detectors.
+
+In a monorepo, several folders can each hold an app. That is also a
+`DETECT_CONFLICT` decision, of kind `app`. `--app <directory>` selects one.
+Its workload is then `web`, and the manifests, lockfiles and Procfiles of the
+other app folders are left out. Files at the root still count.
+
+### What detection reads and skips
+
+The core walks the tree once and does every read. A detector gets only the text
+of the files that match its patterns. It never touches the filesystem, starts a
+process or uses the network. No repo code runs: no package script, no
+`require`, no templating tool.
+
+Detection skips these and never opens them:
+
+- `.git`, `node_modules`, `vendor` and other dependency, build and tool folders,
+  such as `dist`, `build`, `target`, `.venv` and `.next`.
+- Secret-looking files: `.env` and `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`,
+  `id_rsa*` and the other SSH key names, `.npmrc`, `.yarnrc.yml`, `.netrc`,
+  `.pypirc`, `.pgpass`, `credentials*`, `secret*`, `*.tfvars`, `*.tfstate`,
+  `kubeconfig`, and the folders `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and
+  `secrets`.
+- Env templates such as `.env.example`. A later, opt-in detector will read their
+  key names.
+- Anything a `.gitignore` in the tree hides.
+- Every symbolic link, wherever it points.
+
+The `.gitignore` support is a subset. It covers files at the root and in
+folders, comments, `!` negation, a trailing `/` for folders, a leading or inner
+`/` that anchors a pattern, `*`, `?`, `[...]`, `**` and backslash escapes. A file
+inside an ignored folder can't be included again, as in Git. It doesn't read
+`.git/info/exclude` or a global excludes file, and it doesn't know which files
+are tracked.
+
+| Limit | Value |
+| --- | --- |
+| `maxEntries`, directory entries looked at | 20,000 |
+| `maxDepth`, folders below the root | 16 |
+| `maxFileBytes`, one file read whole | 512 KiB |
+| `maxPrefixBytes`, the part of a lockfile that is read | 256 KiB |
+| `maxTotalBytes`, all reads together | 8 MiB |
+| `maxFacts` | 2,000 |
+| `maxMilliseconds` | 10,000 |
+
+A reached limit is listed under `limits.hit` with the code `DETECT_LIMIT`. A
+file over `maxFileBytes` or a folder below `maxDepth` is left out and the scan
+goes on. The other limits stop the scan. A `.gitignore` over 64 KiB also stops
+it, because its rules decide what is safe to open.
+
+### Output
+
+```json
+{
+  "version": 1,
+  "tree": { "root": "/work/lantern-shop", "kind": "git", "git": {} },
+  "facts": [
+    {
+      "kind": "service-need", "service": "postgres", "version": "16", "image": "postgres:16", "tier": "declared",
+      "evidence": [{ "detector": "github-actions-services", "file": ".github/workflows/ci.yml", "line": 14,
+                     "quote": "image: postgres:16" }],
+      "overridden": [{ "tier": "inferred", "detector": "package-manifests", "agrees": true,
+                       "source": { "file": "package.json", "line": 13, "quote": "\"pg\" in dependencies" } }]
+    }
+  ],
+  "decisions": [],
+  "warnings": [],
+  "skipped": { "env-template": 1 },
+  "limits": { "maxEntries": 20000, "hit": [] }
+}
+```
+
+`skipped` counts entries by reason: `folder`, `secret`, `env-template`,
+`gitignored`, `symlink`, `depth`, `too-large`, `other-app`, `special` and
+`unreadable`. A file a detector can't parse becomes a warning with its file and
+line, and the other files still count. A warning can name a field and never
+quotes a value. The
+report format is published at [`schema/facts-v1alpha1.json`](schema/facts-v1alpha1.json),
+and every detector's facts are checked against it.
+
+`detect` exits 0 for a complete report. It exits 1 when the report has an open
+decision or a reached limit, and still prints the whole report. It exits 2 for
+invalid input, such as an `--app` outside the tree.
+
+For the [worked fixture](test/fixtures/detect/worked), a Next.js and Prisma app
+with CI service containers and no Compose file, the facts are: the `web`
+workload with `npm run dev` from `package.json` line 6, `postgres` 16 from
+`ci.yml` line 14 with `pg` as agreeing evidence, `redis` 7 from `ci.yml` line 20
+with `ioredis` as agreeing evidence, Node 20, the frameworks `next` and
+`prisma`, and npm as the package manager.
+
 ## The default Compose plan
 
 `compose-local` keeps conventional commands, ordered dependencies, numeric and

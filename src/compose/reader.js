@@ -50,7 +50,8 @@ async function buildDescriptor(node, root, base) {
   const deferred = (path) => isExpression(path) || path.includes('$$');
   let contextPath;
   const result = { context };
-  if (!deferred(context)) {
+  // Without a root the document is read as text only, and paths stay as written.
+  if (root && !deferred(context)) {
     contextPath = await confinedPath(root, resolve(base, context), 'directory', entry?.keyLocation ?? node.location);
     result.context = relative(root, contextPath) || '.';
   }
@@ -144,12 +145,17 @@ export async function readCompose(root, specified, options) {
   const path = await composePath(root, specified);
   const file = relative(root, path);
   const location = { file, line: 1, column: 1 };
-  const document = decodeYaml(await readText(path, 512 * 1024, location), file, options);
+  return parseCompose(await readText(path, 512 * 1024, location), file, options, root, dirname(path));
+}
+
+/** Reads Compose text that is already in memory. With no root it checks no build path on disk. */
+export async function parseCompose(text, file, options, root, base) {
+  const document = decodeYaml(text, file, options);
   const spec = fields(document, 'root Compose', ['version', 'name', 'services', 'volumes'], true);
   if (!spec.has('services')) invalid(document, 'Compose needs a services mapping.');
   const workloads = [];
   for (const [id, entry] of fields(spec.get('services'), 'services')) {
-    workloads.push(await workload(id, entry, root, dirname(path)));
+    workloads.push(await workload(id, entry, root, base));
   }
   const source = { kind: 'compose', path: file };
   if (spec.has('name')) source.name = string(spec.get('name'), 'Compose project name');

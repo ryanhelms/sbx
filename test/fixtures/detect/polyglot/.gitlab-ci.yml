@@ -1,0 +1,11 @@
+image: python:3.12
+variables:
+  LEDGER_TOKEN: invented-gitlab-value
+services:
+  - redis:7
+check:
+  services:
+    - name: mysql:8.4
+      alias: db
+  script:
+    - pytest

@@ -1,0 +1,9 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    mongoid (9.0.0)
+    pg (1.5.6)
+      nested-not-counted (1.0)
+
+BUNDLED WITH
+   2.5.9

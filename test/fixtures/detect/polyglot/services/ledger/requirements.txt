@@ -1,0 +1,4 @@
+# pinned
+flask==3.0.3
+redis>=5  # cache
+-r other.txt

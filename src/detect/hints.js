@@ -1,0 +1,86 @@
+// Which backing service a client library points to, by ecosystem. The service is named after its
+// official image, so a hint lines up with a CI service container or a Compose service.
+const services = {
+  node: {
+    pg: 'postgres', 'pg-promise': 'postgres', postgres: 'postgres', mysql: 'mysql', mysql2: 'mysql', redis: 'redis',
+    ioredis: 'redis', bullmq: 'redis', mongodb: 'mongo', mongoose: 'mongo', kafkajs: 'kafka', amqplib: 'rabbitmq',
+    '@elastic/elasticsearch': 'elasticsearch', memcached: 'memcached', memjs: 'memcached', '@aws-sdk/client-s3': 's3',
+  },
+  python: {
+    psycopg: 'postgres', psycopg2: 'postgres', 'psycopg2-binary': 'postgres', asyncpg: 'postgres', mysqlclient: 'mysql',
+    pymysql: 'mysql', redis: 'redis', pymongo: 'mongo', motor: 'mongo', 'kafka-python': 'kafka', 'confluent-kafka': 'kafka',
+    pika: 'rabbitmq', elasticsearch: 'elasticsearch', pymemcache: 'memcached',
+  },
+  ruby: {
+    pg: 'postgres', mysql2: 'mysql', redis: 'redis', sidekiq: 'redis', mongoid: 'mongo', 'ruby-kafka': 'kafka', bunny: 'rabbitmq',
+    dalli: 'memcached',
+  },
+  go: {
+    'github.com/lib/pq': 'postgres', 'github.com/jackc/pgx': 'postgres', 'github.com/go-sql-driver/mysql': 'mysql',
+    'github.com/redis/go-redis': 'redis', 'github.com/go-redis/redis': 'redis', 'go.mongodb.org/mongo-driver': 'mongo',
+    'github.com/segmentio/kafka-go': 'kafka', 'github.com/rabbitmq/amqp091-go': 'rabbitmq',
+  },
+  rust: {
+    postgres: 'postgres', 'tokio-postgres': 'postgres', mysql: 'mysql', mysql_async: 'mysql', redis: 'redis', mongodb: 'mongo',
+    rdkafka: 'kafka', lapin: 'rabbitmq',
+  },
+};
+
+const frameworks = {
+  node: {
+    next: 'next', nuxt: 'nuxt', express: 'express', fastify: 'fastify', koa: 'koa', hono: 'hono', '@nestjs/core': 'nestjs',
+    '@remix-run/dev': 'remix', '@sveltejs/kit': 'sveltekit', astro: 'astro', vite: 'vite', 'react-scripts': 'create-react-app',
+    prisma: 'prisma', '@prisma/client': 'prisma',
+  },
+  python: { django: 'django', flask: 'flask', fastapi: 'fastapi' },
+  ruby: { rails: 'rails', sinatra: 'sinatra' },
+  go: { 'github.com/gin-gonic/gin': 'gin', 'github.com/labstack/echo': 'echo', 'github.com/gofiber/fiber': 'fiber' },
+  rust: { 'actix-web': 'actix-web', axum: 'axum', rocket: 'rocket' },
+};
+
+// Go module paths carry a major-version suffix, such as github.com/jackc/pgx/v5.
+function lookup(table, ecosystem, name) {
+  const known = table[ecosystem] ?? {};
+  if (Object.hasOwn(known, name)) return known[name];
+  if (ecosystem !== 'go') return undefined;
+  const base = Object.keys(known).find((path) => name.startsWith(path + '/'));
+  return base && known[base];
+}
+
+export const serviceFor = (ecosystem, name) => lookup(services, ecosystem, name);
+export const frameworkFor = (ecosystem, name) => lookup(frameworks, ecosystem, name);
+
+/** PEP 503 form of a requirement's name: `Psycopg2_binary[pool]>=2.9` becomes `psycopg2-binary`. */
+export const pythonName = (requirement) =>
+  /^[A-Za-z0-9][A-Za-z0-9._-]*/.exec(requirement.trim())?.[0].toLowerCase().replace(/[._]+/g, '-');
+
+const runtimeImages = {
+  node: 'node', 'javascript-node': 'node', 'typescript-node': 'node', python: 'python', ruby: 'ruby', golang: 'go', go: 'go',
+  rust: 'rust', openjdk: 'java', java: 'java', 'eclipse-temurin': 'java', php: 'php', dotnet: 'dotnet', bun: 'bun', deno: 'deno',
+};
+
+/** Splits an image reference into its last name part and its tag. */
+export function imageParts(image) {
+  const [, name, tag] = /^(?:.*\/)?([^/:@]+)(?::([^@/]+))?(?:@.*)?$/.exec(image.trim()) ?? [];
+  return { name, tag };
+}
+
+/** Drops a leading `v` and a trailing `.x`. Returns undefined for a range, a tag name or an expression. */
+export function plainVersion(value) {
+  const text = String(value ?? '').trim().replace(/^v(?=\d)/, '').replace(/(?:\.[x*])+$/i, '');
+  return /^\d+(?:\.\d+){0,3}$/.test(text) ? text : undefined;
+}
+
+/** The numeric start of an image tag: `16-alpine` gives `16`. */
+export const tagVersion = (tag) => /^v?(\d+(?:\.\d+){0,3})(?:-|$)/.exec(tag ?? '')?.[1];
+
+/** The runtime an image supplies, such as `node:20` or a dev container image `javascript-node:1-20-bookworm`. */
+export function runtimeOfImage(image) {
+  const { name, tag } = imageParts(image);
+  const runtime = runtimeImages[name];
+  if (!runtime) return undefined;
+  const devcontainer = /devcontainers\//.test(image) && /^\d+-(\d+(?:\.\d+)*)(?:-|$)/.exec(tag ?? '')?.[1];
+  return { runtime, version: devcontainer || tagVersion(tag) };
+}
+
+export const runtimeOfName = (name) => runtimeImages[name];

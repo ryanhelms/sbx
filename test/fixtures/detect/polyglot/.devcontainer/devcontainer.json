@@ -1,0 +1,15 @@
+// The dev container for the polyglot fixture.
+{
+  "name": "polyglot",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-20-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/python:1": { "version": "3.12" },
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}, /* not a runtime */
+  },
+  "forwardPorts": [4310, "cache:6379"],
+  "dockerComposeFile": ["../compose.yaml"],
+  "postCreateCommand": "SETUP_TOKEN=invented-setup-token npm install",
+  "containerEnv": {
+    "LEDGER_URL": "https://ledger.invalid/invented-container-value",
+  },
+}

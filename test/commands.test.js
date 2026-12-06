@@ -14,7 +14,7 @@ import { RunError } from '../src/run/errors.js';
 const project = fileURLToPath(new URL('../', import.meta.url));
 const bin = join(project, 'bin', 'sbx.js');
 const names = ['inventory', 'doctor', 'validate', 'plan', 'init', 'trust', 'up', 'ls', 'status', 'check', 'logins', 'logs', 'down', 'gc',
-  'recipes', 'providers', 'config'];
+  'recipes', 'providers', 'config', 'detect'];
 
 const help = `Usage:
   sbx inventory [--tree <directory>] [--compose <file>]
@@ -39,6 +39,7 @@ const help = `Usage:
   sbx providers ls [--tree <directory>] [--profile <name>] [--docker-socket <path>]
   sbx providers test [<instance>] [--tree <directory>] [--profile <name>] [--docker-socket <path>]
   sbx config explain [<setting>] [--tree <directory>] [--profile <name>] [--docker-socket <path>]
+  sbx detect [--tree <directory>] [--app <directory>]
 
 Grant store defaults to ~/.sbx-grants. Run store defaults to ~/.sbx-runs.
 Use sbx ls to find the run ID when several runs match a tree.
@@ -57,7 +58,7 @@ async function run(registry, ...argv) {
 test('the registry lists the built-in commands, each with its own flags, usage and execution', () => {
   assert.deepEqual(commands.list().map(({ type }) => type), names);
   assert.deepEqual(commands.types(), [...names].sort());
-  assert.equal(builtinCommands.length, 17);
+  assert.equal(builtinCommands.length, 18);
   const fallbacks = Object.values(failures);
   for (const command of commands.list()) {
     assert.equal(commands.get(command.type), command);
@@ -69,7 +70,7 @@ test('the registry lists the built-in commands, each with its own flags, usage a
     assert.ok(fallbacks.includes(command.failure), command.type);
   }
   const fallback = (type) => commands.get(type).failure.code;
-  assert.equal(fallback('inventory'), 'DISCOVERY_FAILED');
+  for (const type of ['inventory', 'detect']) assert.equal(fallback(type), 'DISCOVERY_FAILED');
   assert.equal(fallback('trust'), 'TRUST_FAILED');
   for (const type of ['up', 'ls', 'status', 'logs', 'logins', 'check', 'down', 'gc']) assert.equal(fallback(type), 'RUN_FAILED');
   for (const type of ['doctor', 'validate', 'plan', 'init', 'recipes', 'providers', 'config']) assert.equal(fallback(type), 'PLAN_FAILED');
