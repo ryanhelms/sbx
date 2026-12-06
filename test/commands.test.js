@@ -22,6 +22,8 @@ const help = `Usage:
   sbx validate [--tree <directory>] [--config <file>] [--profile <name>]
   sbx plan [--explain] [--tree <directory>] [--config <file>] [--profile <name>]
   sbx init [--write] [--tree <directory>] [--config <file>] [--profile <name>]
+  sbx init --detect [--write] [--tree <directory>] [--app <directory>] [--env-templates] [--profile <name>]
+      [--docker-socket <path>]
   sbx trust <review|enroll> [--grant-store <directory>] [--tree <directory>] [--config <file>] [--profile <name>]
       [--linked-root <directory>]... [--exec-dir <directory>]...
   sbx trust check [--grant-store <directory>] [--tree <directory>] [--config <file>] [--profile <name>]

@@ -58,9 +58,22 @@ export const planCommands = [
   },
   {
     type: 'init',
-    usage: ['init [--write] [--tree <directory>] [--config <file>] [--profile <name>]'],
-    options: { ...plan, write: flag },
+    usage: [
+      'init [--write] [--tree <directory>] [--config <file>] [--profile <name>]',
+      'init --detect [--write] [--tree <directory>] [--app <directory>] [--env-templates] [--profile <name>]\n' +
+        '      [--docker-socket <path>]',
+    ],
+    options: { ...plan, write: flag, detect: flag, app: text, 'env-templates': flag, 'docker-socket': text },
+    // The detection flags belong to --detect, which drafts from the repo's files and reads no overlay.
+    validate: (values) => (values.detect ? ['config', 'compose', 'plugin-store'] : ['app', 'env-templates', 'docker-socket'])
+      .every((name) => values[name] === undefined),
     async execute({ values }) {
+      if (values.detect) {
+        const { initDetected } = await import('../detect/propose.js');
+        const { engineFlags } = await import('../wiring/index.js');
+        const { tree, app, profile, 'env-templates': envTemplates } = values;
+        return initDetected({ tree, app, envTemplates, profile, flags: engineFlags(values) }, values.write);
+      }
       const { initOverlay } = await import('../plan/compiler.js');
       return initOverlay(values, values.write);
     },

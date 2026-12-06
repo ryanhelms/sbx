@@ -15,6 +15,14 @@ export function references(data) {
 // `secrets` is one opened secret source. It makes every generated value and test login of the run.
 export function runtimeValues(plan, workloads, endpoints, listeners = new Map(), fixtures = new Map(),
   secrets = secretSource().open()) {
+  // `${generated.<name>}`: one value for each name, shared by every workload that refers to it.
+  const named = (name) => secrets.value({ id: 'generated:' + name, bytes: 24, encoding: 'hex' });
+  const sensitive = new Set();
+  const note = (data) => references(data).filter(({ phase }) => phase === 'generated')
+    .forEach(({ field }) => sensitive.add(named(field)));
+  for (const { environment = [], argvData = [], probe } of workloads.values()) {
+    [...environment.map(({ value }) => value), ...argvData, ...probe?.argv ?? []].forEach(note);
+  }
   const identities = Object.fromEntries((plan.identities ?? []).map((id) => [id, secrets.login(id)]));
   const string = (setting, location) => {
     if (String(setting).includes('\0')) unsupported('Runtime values cannot contain a NUL byte.', location);
@@ -31,6 +39,7 @@ export function runtimeValues(plan, workloads, endpoints, listeners = new Map(),
   function reference(data, caller, location) {
     const workload = workloads.get(data.target);
     if (data.phase === 'identity') return identities[data.target][data.field];
+    if (data.phase === 'generated') return named(data.field);
     if (data.phase === 'input') {
       const input = plan.inputs[data.field];
       return input.type === 'file' ? join(plan.inventory.tree.root, input.default) : input.default;
@@ -65,7 +74,7 @@ export function runtimeValues(plan, workloads, endpoints, listeners = new Map(),
     throw new RunError('RESOURCE_MISSING', 'A required run value is unavailable.', { location });
   }
   return {
-    value, identities,
+    value, identities, secrets: [...sensitive],
     argv: (argv, workload) => argv?.map((arg) => string(value(arg, workload, workload.location), workload.location)),
     environment: (workload) => Object.fromEntries(workload.environment.filter(({ action }) => action !== 'drop')
       .map(({ key, value: data, location }) => [key, string(value(data, workload, location), location)])),

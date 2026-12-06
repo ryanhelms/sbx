@@ -40,6 +40,8 @@ const intents = intentPlanner({
       `${volume}:${target}:${readOnly ? 'ro' : 'rw'}${noCopy ? ',nocopy' : ''}`),
   }),
   safeMount: (mount) => typeof mount === 'string' && objectName.test(bind.exec(mount)?.[1] ?? ''),
+  // No `mount` capability: every entry of `Binds` is a run volume, and a host directory is always refused.
+  treeBind: undefined, mountTarget: undefined,
 });
 
 const version = (text) => (/^(\d+)\.(\d+)\./.exec(text ?? '') ?? []).slice(1).map(Number);

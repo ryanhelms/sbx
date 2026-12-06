@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import Ajv from 'ajv';
 import { RunError } from './errors.js';
@@ -71,7 +72,21 @@ export const dockerDialect = Object.freeze({
     })),
   }),
   safeMount: (mount) => mount?.Type === 'volume' && objectName.test(mount.Source),
+  // The `mount` capability: one granted directory of the tree, as a read-only bind. An engine whose
+  // dialect has no `treeBind` refuses every `mount` request.
+  treeBind: ({ source, target }) => ({ Type: 'bind', Source: source, Target: target, ReadOnly: true }),
+  mountTarget: (mount) => mount?.Target,
 });
+
+// The one host path a workload can be given: the granted directory of the tree, read-only. The core
+// sends `mount` only for a workload whose grant names that exact directory. Neither end may be a
+// place that holds the host's or the engine's own state.
+const reserved = /^\/(?:proc|sys|dev|etc|run|var\/run)(?:\/|$)|\.sock$/;
+const cleanPath = (path) => typeof path === 'string' && path.startsWith('/') && path !== '/' && !/[\x00-\x1f]/.test(path) &&
+  posix.normalize(path) === path && !path.endsWith('/') && !reserved.test(path);
+const treeMount = (mount) => only(mount, ['source', 'target']) && cleanPath(mount.source) && cleanPath(mount.target) &&
+  /^(?:\/[A-Za-z0-9._-]+)+$/.test(mount.target);
+const under = (target, mount) => target === mount.target || String(target).startsWith(mount.target + '/');
 
 /** The planner and the intent check of one engine that serves the Docker API. */
 export function intentPlanner(dialect) {
@@ -122,8 +137,8 @@ export function intentPlanner(dialect) {
     };
   }
 
-  const workloadFields = ['kind', 'name', 'marks', 'image', 'argv', 'entrypoint', 'env', 'network', 'mounts', 'endpoints',
-    'health', 'engineOptions'];
+  const workloadFields = ['kind', 'name', 'marks', 'image', 'argv', 'entrypoint', 'env', 'network', 'mounts', 'mount',
+    'endpoints', 'health', 'engineOptions'];
 
   function workload(request) {
     const { name, marks, image, argv, entrypoint, env = {}, network, mounts = [], endpoints = [], health } = request;
@@ -140,6 +155,13 @@ export function intentPlanner(dialect) {
         dialect.mountable(mount))) {
       refuse(`${label} mounts only run volumes named by exact ID. A host path is refused.`);
     }
+    const { mount } = request;
+    if (mount !== undefined && (!dialect.treeBind || !treeMount(mount) || mounts.some(({ target }) => under(target, mount)))) {
+      refuse(`${label} mounts ${dialect.treeBind ? 'one granted directory of the tree, read-only, at a target of its own' :
+        'no directory of the tree'}. Any other host path is refused.`);
+    }
+    const attached = dialect.mounts(mounts);
+    if (mount) attached[dialect.mountField].push(dialect.treeBind(mount));
     if (!Array.isArray(endpoints) || !endpoints.every((endpoint) => only(endpoint, ['target', 'protocol', 'host', 'port']) &&
         portNumber(endpoint.target) && ['tcp', 'udp'].includes(endpoint.protocol) && endpoint.host === loopback &&
         (endpoint.port === 'auto' || portNumber(endpoint.port)))) {
@@ -151,15 +173,17 @@ export function intentPlanner(dialect) {
     if (Object.keys(bindings).length !== endpoints.length) refuse(`${label} publishes each workload port once.`);
     const { platform, config, host } = tuning(request.engineOptions);
     return compact({
-      engine, kind: 'workload', name, platform,
+      engine, kind: 'workload', name, platform, mount: mount && { source: mount.source, target: mount.target },
       body: compact({
         Image: image, Labels: labels(marks), Cmd: argv, Entrypoint: entrypoint,
         Env: Object.entries(env).map(([key, setting]) => `${key}=${setting}`),
         Healthcheck: dialect.health(healthcheck(health)),
         ExposedPorts: Object.fromEntries(Object.keys(bindings).map((key) => [key, {}])),
         HostConfig: {
-          NetworkMode: network.id, PortBindings: bindings, ...dialect.mounts(mounts), ...host,
+          NetworkMode: network.id, PortBindings: bindings, ...attached, ...host,
         },
+        // The command starts in the mounted directory, as it would in the repo.
+        WorkingDir: mount?.target,
         NetworkingConfig: { EndpointsConfig: { [network.id]: { NetworkID: network.id, Aliases: network.aliases ?? [] } } },
         ...config,
       }),
@@ -193,16 +217,27 @@ export function intentPlanner(dialect) {
   const hostFields = ['NetworkMode', 'PortBindings', dialect.mountField, 'Memory', 'NanoCpus', 'PidsLimit', 'ShmSize', 'Ulimits',
     'Tmpfs'];
   const bodyFields = ['Image', 'Labels', 'Cmd', 'Entrypoint', 'Env', 'Healthcheck', 'ExposedPorts', 'HostConfig',
-    'NetworkingConfig', 'User', 'StopSignal'];
+    'NetworkingConfig', 'User', 'StopSignal', 'WorkingDir'];
+
+  // A host path is in an intent only as the one read-only bind its own `mount` names, with the working
+  // directory set to it. Without `mount`, no bind and no working directory pass.
+  function safeMounts({ mount, body }) {
+    const entries = body.HostConfig[dialect.mountField];
+    const others = entries.filter((entry) => !dialect.safeMount(entry));
+    if (mount === undefined) return others.length === 0 && body.WorkingDir === undefined;
+    return Boolean(dialect.treeBind) && treeMount(mount) && others.length === 1 &&
+      isDeepStrictEqual(others[0], dialect.treeBind(mount)) && body.WorkingDir === mount.target &&
+      !entries.some((entry) => entry !== others[0] && under(dialect.mountTarget(entry), mount));
+  }
 
   // A workload intent cannot be planned again from itself, so its safety rules are checked field by field.
-  function safeWorkload({ body, platform }) {
+  function safeWorkload({ body, platform, mount }) {
     const host = body?.HostConfig;
     const network = host?.NetworkMode;
     return only(body, bodyFields) && only(host, hostFields) && imageId.test(body.Image) && isMap(body.Labels) &&
       fullId.test(network ?? '') && isDeepStrictEqual(Object.keys(body.NetworkingConfig?.EndpointsConfig ?? {}), [network]) &&
       body.NetworkingConfig.EndpointsConfig[network].NetworkID === network &&
-      Array.isArray(host[dialect.mountField]) && host[dialect.mountField].every(dialect.safeMount) &&
+      Array.isArray(host[dialect.mountField]) && safeMounts({ mount, body }) &&
       isMap(host.PortBindings) && Object.values(host.PortBindings).every((list) => Array.isArray(list) && list.length === 1 &&
         list[0]?.HostIp === loopback && /^\d*$/.test(list[0].HostPort)) &&
       isDeepStrictEqual(Object.keys(body.ExposedPorts ?? {}), Object.keys(host.PortBindings)) &&
@@ -212,13 +247,14 @@ export function intentPlanner(dialect) {
   /**
    * Confirms that an intent is one `planIntent` could have made, before anything is sent. A network or
    * volume intent must equal the plan of its own name and marks. A workload intent must keep every
-   * safety rule: an exact network, run volumes only, loopback publications and no field off the list.
+   * safety rule: an exact network, run volumes and at most the one named read-only tree mount, loopback
+   * publications and no field off the list.
    */
   function checkIntent(intent) {
     const { engine: claimed, kind, name, body } = intent ?? {};
     const known = claimed === engine && Object.hasOwn(planners, kind) && objectName.test(name ?? '') && isMap(body);
     const safe = known && (kind === 'workload'
-      ? only(intent, ['engine', 'kind', 'name', 'platform', 'body', 'sealed']) && safeWorkload(intent)
+      ? only(intent, ['engine', 'kind', 'name', 'platform', 'mount', 'body', 'sealed']) && safeWorkload(intent)
       : isDeepStrictEqual(intent, planners[kind]({ name, marks: body.Labels })));
     if (!safe) throw new RunError('ENGINE_REQUEST', `${label} creates only what its own plan describes.`);
     return intent;

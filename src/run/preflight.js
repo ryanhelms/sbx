@@ -1,4 +1,5 @@
 import { join, resolve } from 'node:path';
+import { RunError } from './errors.js';
 import { isWithin } from '../files.js';
 import { validateContainer } from './containers.js';
 import { fixtureFields } from './exports.js';
@@ -28,7 +29,7 @@ function protectSources(plan, root, workloads, builds) {
   }
 }
 
-export function prepareRuntime(plan, executables, engine) {
+export function prepareRuntime(plan, executables, engine, granted = []) {
   const workloads = new Map(plan.workloads.filter(({ active, run }) => active && ['native', 'container', 'seed'].includes(run))
     .map((workload) => [workload.id, workload]));
   const jobs = new Map(plan.jobs.filter(({ status }) => status !== 'inactive').map((job) => [job.id, job]));
@@ -93,6 +94,7 @@ export function prepareRuntime(plan, executables, engine) {
   }
   const outputs = [];
   const builds = [];
+  const mounts = new Map();
   for (const workload of scheduled) {
     const { id, location, endpoint, probe } = workload;
     const job = jobs.get(id);
@@ -107,6 +109,16 @@ export function prepareRuntime(plan, executables, engine) {
     if (workload.run === 'container') {
       if (!engine) unsupported('Provide an explicitly accepted Docker socket for container workloads.', location);
       validateContainer(workload);
+      if (workload.mount) {
+        // A host directory reaches a container only as the exact row the grant holds.
+        const source = join(root, workload.mount.path);
+        const mount = granted.find((row) => row.id === id && row.source === source && row.target === workload.mount.target);
+        if (!mount || !isWithin(root, source)) {
+          throw new RunError('TRUST_MOUNT', 'The mount capability is outside the approved grant.', { location });
+        }
+        if (!supports(engine, 'mount')) unsupported('This engine cannot mount a directory of the tree.', location);
+        mounts.set(id, { source, target: mount.target });
+      }
       if ((completed.has(id) || probe?.kind === 'argv' || probe && !probe.kind && !probe.disabled &&
           probe.test?.[0] !== 'NONE') && !supports(engine, 'state')) unsupported('This engine cannot report workload state.', location);
       if (completed.has(id) && workload.ports.length) unsupported('A one-shot container cannot publish an endpoint.', location);
@@ -177,7 +189,7 @@ export function prepareRuntime(plan, executables, engine) {
     }
   }
   return {
-    root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure, routeTargets,
+    root, order, workloads, jobs, paths, completed, watched, outputs, reloadClosure, routeTargets, mounts,
     builds: order.flatMap(({ id }) => builds.filter((build) => build.id === id)),
   };
 }

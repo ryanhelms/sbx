@@ -211,6 +211,13 @@ export function apiBackend(socketPath, dialect) {
       if (!/^sha256:[a-f0-9]{64}$/.test(value.Id) || value.Os !== 'linux') throw unexpected();
       return { id: value.Id, volumes: Object.keys(value.Config?.Volumes ?? {}) };
     },
+    // The tags of every local image. A read: nothing is pulled.
+    async images() {
+      const { value } = await apiRequest('GET', '/images/json', undefined, [200]);
+      if (!Array.isArray(value)) throw unexpected();
+      return value.flatMap((item) => (Array.isArray(item?.RepoTags) ? item.RepoTags : []))
+        .filter((tag) => typeof tag === 'string' && !tag.startsWith('<none>'));
+    },
     // What `create` would send for each request. Nothing reaches the daemon here.
     plan: async (requests) => requests.map(planIntent),
     async create(intent) {

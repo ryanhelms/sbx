@@ -6,7 +6,7 @@ import { inventoryVersion } from '../inventory.js';
 import { selectPlugin } from '../plugins/provider.js';
 import { loadRecipes } from '../recipes/index.js';
 import { readTree } from '../tree.js';
-import { apiVersion, defaultConfig, fail, readOverlay } from './config.js';
+import { apiVersion, defaultConfig, detectedVersion, fail, readOverlay } from './config.js';
 import { compileEngineOptions } from './engines.js';
 import { classifyEnvironment, coverEnvFiles, makeEnvironmentRules } from './environment.js';
 import { checkGraph, runnable } from './graph.js';
@@ -29,8 +29,9 @@ function capabilities(plan) {
       if (!workload.active || !runnable(workload)) return;
       const { id, run, probe } = workload;
       if (run === 'container') {
-        const { image, build, ports, storage, networkAliases } = workload;
-        scopes.containers.push({ id, image, build, ports, storage, networkAliases });
+        const { image, build, ports, storage, networkAliases, mount } = workload;
+        // A plan without a tree mount gains no key, so its capabilities are unchanged.
+        scopes.containers.push({ id, image, build, ports, storage, networkAliases, ...(mount && { mount }) });
       }
       if (run === 'native') {
         const { cwd, argv, endpoint, watch } = workload;
@@ -86,7 +87,7 @@ export async function compilePlan({
   const inputs = await compileInputs(config, workspace.root);
   const listeners = readListeners(config);
   const identities = Object.keys(config.data.identities ?? {}).sort();
-  const values = valueCompiler(plans, inputs, listeners, new Set(identities));
+  const values = valueCompiler(plans, inputs, listeners, new Set(identities), { generated: config.version === detectedVersion });
   const recipes = await loadRecipes(workspace.root, plugins);
   use(...recipes.plugins);
   classifyEnvironment(inventory, plans, config, makeEnvironmentRules(inventory, config), defaults, issues, values, recipes);

@@ -1,0 +1,426 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "sandbox/v1alpha2 overlay",
+  "description": "Everything in sandbox/v1alpha1, plus `source.kind: detected`, a list of workloads in `environment[].services`, `${generated.<name>}` references and a service `mount`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion"],
+  "properties": {
+    "apiVersion": { "const": "sandbox/v1alpha2" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "description": "`detected` marks an overlay that `init --detect` drafted. Every service in it is a workload of its own. The plan compiles from this file alone: detection is never run again.",
+          "enum": ["compose", "overlay", "plugin", "detected"]
+        },
+        "path": { "$ref": "#/definitions/text" },
+        "reader": { "description": "The installed reader plug-in to use when `kind` is `plugin`.", "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" }
+      },
+      "if": { "properties": { "kind": { "enum": ["overlay", "detected"] } } },
+      "then": { "not": { "required": ["path"] } },
+      "allOf": [{
+        "if": { "properties": { "kind": { "const": "plugin" } } },
+        "then": { "required": ["reader"], "not": { "required": ["path"] } },
+        "else": { "not": { "required": ["reader"] } }
+      }]
+    },
+    "defaults": { "enum": ["compose-local", "explicit"] },
+    "services": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/service" } },
+    "environment": { "type": "array", "items": { "$ref": "#/definitions/rule" } },
+    "profiles": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/profile" } },
+    "inputs": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/input" } },
+    "identities": {
+      "type": "object", "maxProperties": 32,
+      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$" },
+      "additionalProperties": { "type": "object", "additionalProperties": false }
+    },
+    "jobs": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/job" } },
+    "instance": { "$ref": "#/definitions/instance" },
+    "routes": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/route" } },
+    "checks": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/check" } }
+  },
+  "definitions": {
+    "text": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000]+$" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
+    "envKey": { "type": "string", "pattern": "^[^=\\u0000-\\u001f]+$" },
+    "ids": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/id" } },
+    "paths": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/text" } },
+    "scalar": { "type": ["number", "boolean", "string"], "pattern": "^[^\\u0000]*$" },
+    "env": {
+      "description": "A value may hold ${...} references. `${generated.<name>}` is a random test value made for each run: 24 bytes as hex, the same for every use of one name. It is never written to the plan or the grant.",
+      "type": "object", "propertyNames": { "$ref": "#/definitions/envKey" }, "additionalProperties": { "$ref": "#/definitions/scalar" }
+    },
+    "argv": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[^\\u0000]*$" } },
+    "valueType": { "enum": ["string", "number", "boolean", "file", "port", "url"] },
+    "port": { "anyOf": [{ "type": "integer", "minimum": 1, "maximum": 65535 }, { "const": "auto" }, { "type": "string", "pattern": "^\\$\\{" }] },
+    "condition": { "enum": ["started", "healthy", "completedSuccessfully"] },
+    "needs": {
+      "type": "array", "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/definitions/id" },
+          {
+            "type": "object", "additionalProperties": false, "required": ["target"],
+            "properties": {
+              "target": { "$ref": "#/definitions/id" },
+              "condition": { "$ref": "#/definitions/condition" },
+              "required": { "type": "boolean" }
+            }
+          }
+        ]
+      }
+    },
+    "build": {
+      "oneOf": [
+        { "$ref": "#/definitions/text" },
+        {
+          "type": "object", "additionalProperties": false, "required": ["context"],
+          "properties": {
+            "context": { "$ref": "#/definitions/text" },
+            "dockerfile": { "$ref": "#/definitions/text" }
+          }
+        }
+      ]
+    },
+    "endpoint": {
+      "type": "object", "additionalProperties": false, "required": ["port"],
+      "properties": {
+        "bind": { "enum": ["127.0.0.1", "::1"] },
+        "port": { "$ref": "#/definitions/port" },
+        "protocol": { "enum": ["tcp", "udp"] },
+        "scheme": { "enum": ["http", "https"] }
+      }
+    },
+    "mounts": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["source", "target"],
+        "properties": {
+          "source": { "$ref": "#/definitions/id" },
+          "target": { "type": "string", "pattern": "^/[^\\u0000]+$" },
+          "readOnly": { "type": "boolean" },
+          "noCopy": { "type": "boolean" }
+        }
+      }
+    },
+    "probe": {
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["http", "tcp", "argv"] },
+        "url": { "$ref": "#/definitions/text" },
+        "argv": { "$ref": "#/definitions/argv" },
+        "timeoutMs": { "type": "integer", "minimum": 1 }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "argv" } } }, "then": { "required": ["argv"], "not": { "required": ["url"] } }, "else": { "not": { "required": ["argv"] } } },
+        { "if": { "properties": { "kind": { "const": "http" } } }, "then": { "required": ["url"] }, "else": { "not": { "required": ["url"] } } }
+      ]
+    },
+    "workload": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "role": { "enum": ["long-running", "job"] },
+        "profiles": { "$ref": "#/definitions/ids" },
+        "image": { "$ref": "#/definitions/text" },
+        "build": { "$ref": "#/definitions/build" },
+        "argv": { "$ref": "#/definitions/argv" },
+        "cwd": { "$ref": "#/definitions/text" },
+        "endpoint": { "$ref": "#/definitions/endpoint" },
+        "needs": { "$ref": "#/definitions/needs" },
+        "storage": { "$ref": "#/definitions/mounts" },
+        "probe": { "$ref": "#/definitions/probe" },
+        "env": {
+          "type": "object", "propertyNames": { "$ref": "#/definitions/envKey" },
+          "additionalProperties": { "anyOf": [{ "$ref": "#/definitions/scalar" }, { "type": "null" }] }
+        }
+      }
+    },
+    "envFiles": {
+      "type": "object", "propertyNames": { "$ref": "#/definitions/text" },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object", "additionalProperties": false, "required": ["keys"],
+            "properties": { "keys": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/envKey" } } }
+          },
+          {
+            "type": "object", "additionalProperties": false, "required": ["replace"],
+            "properties": { "replace": { "const": true } }
+          }
+        ]
+      }
+    },
+    "output": {
+      "type": "object", "additionalProperties": false, "required": ["type", "from"],
+      "properties": {
+        "type": { "$ref": "#/definitions/valueType" },
+        "from": { "$ref": "#/definitions/text" },
+        "sensitive": { "type": "boolean" }
+      }
+    },
+    "engineOptions": {
+      "description": "Engine-only tuning for one workload, keyed by engine type, such as docker. Each engine type checks its own options against its own allow-list. Other engines ignore them.",
+      "type": "object", "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+      "additionalProperties": { "type": "object" }
+    },
+    "treeMount": {
+      "description": "Mounts one directory of the tree into a container, read-only, and starts the command there. It is the only host path a container can be given. The grant names the exact directory.",
+      "type": "object", "additionalProperties": false, "required": ["path", "target"],
+      "properties": {
+        "path": { "description": "A directory inside the tree, relative to its root. No part of it may be a link.", "$ref": "#/definitions/text" },
+        "target": {
+          "description": "An absolute path in the container. Not a system directory, and no `.` or `..` part.",
+          "type": "string", "pattern": "^/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$", "maxLength": 255,
+          "not": { "pattern": "(?:^|/)\\.\\.?(?:/|$)|^/(?:proc|sys|dev|etc|run|var/run)(?:/|$)|\\.sock$" }
+        }
+      }
+    },
+    "service": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "workload": { "$ref": "#/definitions/workload" },
+        "mount": { "$ref": "#/definitions/treeMount" },
+        "run": { "enum": ["native", "container", "fake", "exclude"] },
+        "engineOptions": { "$ref": "#/definitions/engineOptions" },
+        "reason": { "$ref": "#/definitions/text" },
+        "replacement": { "$ref": "#/definitions/id" },
+        "argv": { "$ref": "#/definitions/argv" },
+        "cwd": { "$ref": "#/definitions/text" },
+        "image": { "$ref": "#/definitions/text" },
+        "build": { "$ref": "#/definitions/build" },
+        "endpoint": { "$ref": "#/definitions/endpoint" },
+        "needs": { "$ref": "#/definitions/needs" },
+        "replaceNeeds": { "$ref": "#/definitions/needs" },
+        "storage": { "$ref": "#/definitions/mounts" },
+        "probe": { "$ref": "#/definitions/probe" },
+        "watch": { "$ref": "#/definitions/paths" },
+        "envFiles": { "$ref": "#/definitions/envFiles" },
+        "addEnv": { "$ref": "#/definitions/env" },
+        "outputs": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/output" } }
+      },
+      "not": { "required": ["needs", "replaceNeeds"] },
+      "allOf": [
+        { "if": { "required": ["run"], "properties": { "run": { "const": "exclude" } } }, "then": { "required": ["reason"] }, "else": { "not": { "required": ["reason"] } } },
+        { "if": { "required": ["run"], "properties": { "run": { "const": "fake" } } }, "then": { "required": ["replacement"] }, "else": { "not": { "required": ["replacement"] } } }
+      ]
+    },
+    "generate": {
+      "type": "object", "additionalProperties": false, "required": ["id", "bytes", "encoding"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "encoding": { "enum": ["hex", "base64", "base64url"] }
+      }
+    },
+    "rule": {
+      "type": "object", "additionalProperties": false, "required": ["services"],
+      "properties": {
+        "services": {
+          "oneOf": [
+            { "$ref": "#/definitions/id" },
+            { "description": "Several workloads, each selected exactly.", "allOf": [{ "$ref": "#/definitions/ids" }, { "minItems": 1 }] },
+            {
+              "type": "object", "additionalProperties": false, "required": ["group", "workloads"],
+              "properties": { "group": { "$ref": "#/definitions/id" }, "workloads": { "allOf": [{ "$ref": "#/definitions/ids" }, { "minItems": 1 }] } }
+            }
+          ]
+        },
+        "keep": {
+          "oneOf": [
+            { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/envKey" } },
+            {
+              "type": "object", "minProperties": 1, "propertyNames": { "$ref": "#/definitions/envKey" },
+              "additionalProperties": {
+                "type": "object", "additionalProperties": false, "required": ["default"],
+                "properties": { "default": { "$ref": "#/definitions/scalar" } }
+              }
+            }
+          ]
+        },
+        "bind": { "allOf": [{ "$ref": "#/definitions/env" }, { "minProperties": 1 }] },
+        "generate": {
+          "type": "object", "minProperties": 1, "propertyNames": { "$ref": "#/definitions/envKey" },
+          "additionalProperties": { "$ref": "#/definitions/generate" }
+        },
+        "drop": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/envKey" } },
+        "match": {
+          "type": "object", "additionalProperties": false, "required": ["type", "origin", "action"],
+          "properties": {
+            "type": { "enum": ["number", "boolean", "string"] },
+            "origin": { "enum": ["declared", "inherited"] },
+            "action": { "enum": ["keep", "drop"] }
+          }
+        }
+      },
+      "anyOf": [{ "required": ["keep"] }, { "required": ["bind"] }, { "required": ["generate"] }, { "required": ["drop"] }, { "required": ["match"] }]
+    },
+    "profile": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "sourceProfiles": { "$ref": "#/definitions/ids" },
+        "include": { "$ref": "#/definitions/ids" },
+        "omit": { "$ref": "#/definitions/ids" },
+        "routes": { "type": "object", "propertyNames": { "$ref": "#/definitions/id" }, "additionalProperties": { "$ref": "#/definitions/id" } }
+      }
+    },
+    "input": {
+      "type": "object", "additionalProperties": false, "required": ["type"],
+      "properties": {
+        "type": { "$ref": "#/definitions/valueType" },
+        "default": { "$ref": "#/definitions/scalar" },
+        "values": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/scalar" } },
+        "sensitive": { "type": "boolean" }
+      }
+    },
+    "seedLogin": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,62}$" },
+    "seedRows": { "type": "integer", "minimum": 0, "maximum": 1000 },
+    "seed": {
+      "type": "object", "additionalProperties": false, "required": ["database"],
+      "if": { "required": ["file"] },
+      "then": { "not": { "anyOf": [{ "required": ["user"] }, { "required": ["name"] }, { "required": ["schemas"] }] } },
+      "else": { "required": ["user", "name"] },
+      "properties": {
+        "database": { "$ref": "#/definitions/id" },
+        "seeder": {
+          "description": "The seeder type, such as postgres, mysql or sqlite. Without it the recipe for the database image chooses, and postgres is the default.",
+          "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
+        "user": { "$ref": "#/definitions/seedLogin" },
+        "name": { "$ref": "#/definitions/seedLogin" },
+        "file": {
+          "description": "The database file inside the container, for a seeder that fills a file, such as sqlite. It replaces user, name and schemas.",
+          "type": "string", "pattern": "^/[^\\u0000]+$", "maxLength": 512
+        },
+        "schemas": {
+          "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[^\\u0000]+$" },
+          "default": ["public"]
+        },
+        "seed": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "default": 1 },
+        "rows": { "$ref": "#/definitions/seedRows", "default": 10 },
+        "tables": {
+          "type": "object", "maxProperties": 256,
+          "propertyNames": { "type": "string", "minLength": 3, "maxLength": 127 },
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "skip": { "$ref": "#/definitions/text" }, "app": { "const": true },
+              "rows": { "$ref": "#/definitions/seedRows" }
+            },
+            "oneOf": [{ "required": ["skip"] }, { "required": ["app"] }, { "required": ["rows"] }]
+          }
+        }
+      }
+    },
+    "job": {
+      "type": "object", "additionalProperties": false, "required": ["stage"],
+      "oneOf": [
+        { "required": ["argv"], "not": { "required": ["seed"] } },
+        {
+          "required": ["seed"],
+          "properties": { "stage": { "enum": ["beforeReady", "afterReady"] } },
+          "not": { "anyOf": [{ "required": ["argv"] }, { "required": ["cwd"] }, { "required": ["environment"] }] }
+        }
+      ],
+      "properties": {
+        "seed": { "$ref": "#/definitions/seed" },
+        "argv": { "$ref": "#/definitions/argv" },
+        "cwd": { "$ref": "#/definitions/text" },
+        "environment": { "$ref": "#/definitions/env" },
+        "stage": { "enum": ["build", "beforeReady", "afterReady"] },
+        "needs": { "$ref": "#/definitions/needs" },
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "onFailure": { "enum": ["fail", "warn"] },
+        "enabledBy": { "$ref": "#/definitions/id" },
+        "inputs": { "$ref": "#/definitions/paths" },
+        "exclude": { "$ref": "#/definitions/paths" },
+        "outputs": { "$ref": "#/definitions/paths" },
+        "consumers": { "$ref": "#/definitions/ids" }
+      },
+      "if": { "properties": { "stage": { "const": "build" } } },
+      "then": { "required": ["inputs", "outputs", "consumers"] },
+      "else": { "not": { "anyOf": [{ "required": ["inputs"] }, { "required": ["exclude"] }, { "required": ["outputs"] }, { "required": ["consumers"] }] } }
+    },
+    "tls": {
+      "oneOf": [
+        { "const": "off" },
+        {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "cert": { "$ref": "#/definitions/text" }, "key": { "$ref": "#/definitions/text" }, "ca": { "$ref": "#/definitions/text" },
+            "provider": {
+              "type": "object", "additionalProperties": false, "required": ["argv", "output"],
+              "properties": {
+                "argv": { "$ref": "#/definitions/argv" },
+                "output": {
+                  "type": "object", "additionalProperties": false, "required": ["cert", "key", "ca"],
+                  "properties": { "cert": { "const": "file" }, "key": { "const": "file" }, "ca": { "const": "file" } }
+                }
+              }
+            }
+          },
+          "oneOf": [
+            { "required": ["cert", "key", "ca"], "not": { "required": ["provider"] } },
+            { "required": ["provider"], "not": { "anyOf": [{ "required": ["cert"] }, { "required": ["key"] }, { "required": ["ca"] }] } }
+          ]
+        }
+      ]
+    },
+    "instance": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "ttlSeconds": { "type": "integer", "minimum": 1 },
+        "expireWhenTreeVanishes": { "type": "boolean" },
+        "listeners": {
+          "type": "object", "propertyNames": { "$ref": "#/definitions/id" },
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "bind": { "enum": ["127.0.0.1", "::1"] }, "port": { "$ref": "#/definitions/port" },
+              "hostLabel": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" },
+              "tls": { "$ref": "#/definitions/tls" }
+            }
+          }
+        }
+      }
+    },
+    "route": {
+      "type": "object", "additionalProperties": false, "required": ["listener", "match"],
+      "properties": {
+        "listener": { "$ref": "#/definitions/id" },
+        "match": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "path"],
+          "properties": { "kind": { "enum": ["exact", "prefix"] }, "path": { "type": "string", "pattern": "^/[^?#\\u0000]*$" } }
+        },
+        "target": { "$ref": "#/definitions/id" },
+        "stripPrefix": { "type": "boolean" },
+        "websocket": { "type": "boolean" },
+        "reject": { "type": "integer", "minimum": 400, "maximum": 599 }
+      },
+      "oneOf": [{ "required": ["target"] }, { "required": ["reject"] }]
+    },
+    "check": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "argv": { "$ref": "#/definitions/argv" },
+        "url": { "$ref": "#/definitions/text" },
+        "method": { "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "bodyIncludes": { "$ref": "#/definitions/text" },
+        "environment": { "$ref": "#/definitions/env" },
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "authenticated": { "type": "boolean" },
+        "mutating": { "type": "boolean" },
+        "runner": { "description": "An installed check plug-in that judges the response of an HTTP check.", "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" }
+      },
+      "oneOf": [
+        { "required": ["argv"], "not": { "anyOf": [{ "required": ["url"] }, { "required": ["method"] }, { "required": ["status"] }, { "required": ["bodyIncludes"] }, { "required": ["runner"] }] } },
+        { "required": ["url"], "not": { "anyOf": [{ "required": ["argv"] }, { "required": ["environment"] }] } }
+      ]
+    }
+  }
+}

@@ -54,7 +54,8 @@ Use `--compose <file>` to choose one Compose file in the tree. Discovery rejects
 ambiguous root files and automatic override stacking. Git metadata comes from the
 primary or linked-worktree layout. An unavailable revision is reported as `null`.
 
-The compiler reads `sandbox.yaml` from the selected tree when present.
+The compiler reads `sandbox.yaml` from the selected tree when present, or
+`.sbx/sandbox.yaml` when the root has none.
 `--config <file>` explicitly selects a YAML or JSON overlay. Relative command-line
 paths for `--config` resolve against the tree. Paths declared inside the overlay
 are tree-relative and checked again after symlink resolution. Use
@@ -81,7 +82,9 @@ The schema covers the plan the compiler returns and the redacted report that
 reads the JSON can check it first.
 
 `init` prints a draft overlay and any unresolved decisions. `init --write`
-creates `sandbox.yaml` without overwriting an existing file.
+creates `sandbox.yaml` without overwriting an existing file. `init --detect`
+drafts an overlay for a repo with no Compose file. See
+[Drafting an overlay from detected facts](#drafting-an-overlay-from-detected-facts).
 
 ## Detecting facts from repo files
 
@@ -150,6 +153,10 @@ show you. `detect` never runs one.
 - The highest tier wins. Lower facts are kept under `overridden`, each with its
   source and `agrees: true` or `false`.
 - Facts in the winning tier that agree share one result and all of their `evidence`.
+- Runtime versions agree when one continues the other, or satisfies its range.
+  `20` and `20.11.1` agree. So do `>=20` and `20.11`. The most specific version
+  is kept, here `20.11.1`, with the evidence of both. `18` and `20` still
+  disagree. So do two ranges with no exact version between them.
 - Facts in the winning tier that disagree become a decision with the code
   `DETECT_CONFLICT`. It lists each candidate and its evidence. The fact stays in
   the list with the disputed fields named under `conflicts` and left empty. sbx
@@ -261,6 +268,231 @@ the CI setup step, the frameworks `next` and `prisma`, and npm as the package
 manager. With `--env-templates` and a `.env.example`, each of its keys, such as
 `DATABASE_URL`, `REDIS_URL` and `STRIPE_SECRET_KEY`, is an inferred
 `environment-key` fact for `web`.
+
+## Drafting an overlay from detected facts
+
+`sbx init --detect` turns the detected facts into a draft overlay for this
+machine. The pipeline has four steps:
+
+1. **Detect.** The detectors read the repo's files and report facts, as `sbx detect` does.
+2. **Scan the machine.** sbx looks at what is installed: the bound container
+   engine, the language runtimes and package managers on `PATH`, and the images
+   the engine already holds.
+3. **Match.** Each need is matched to something the machine has. Every choice
+   records the rule that made it, the facts behind it and what the scan showed.
+4. **Draft.** The choices become a `sandbox/v1alpha2` overlay with a comment on
+   each line that names its evidence.
+
+```sh
+sbx init --detect --env-templates            # print the proposal
+sbx init --detect --env-templates --write    # also create .sbx/sandbox.yaml
+sbx validate                                 # compile the plan from the written overlay
+```
+
+Then review and enroll the tree, and start it with `up`, as for any overlay.
+See [Approving a checkout family](#approving-a-checkout-family).
+
+`init --detect` installs nothing, pulls nothing and starts nothing. It takes
+`--tree`, `--app <directory>`, `--env-templates` and `--profile` as `detect`
+does, and `--docker-socket <path>` to name the engine. Plain `init` and
+`init --write` work as before.
+
+After `--write`, the plan is compiled from the overlay alone. Detection is not
+run again, so a later change to `package.json` or a CI file changes nothing
+until you draft again. Review and trust work as for any other overlay.
+
+### What the machine scan runs
+
+The scan runs only programs that are already installed, and asks each one only
+for its version:
+
+| Looked for | Command |
+| --- | --- |
+| Node, Python, Ruby, Go, Java, Rust, PHP, Bun, Deno | `<tool> --version` (`go version` for Go) |
+| npm, pnpm, yarn, pip, Poetry, uv, Bundler, Cargo | `<tool> --version` |
+| The bound container engine | The same read-only identity request as `providers test`, then its list of local images |
+
+- The names and arguments are fixed. Nothing in the repo can add or change one.
+- A tool is taken only from an absolute `PATH` folder outside the tree. Relative
+  and empty entries are dropped. A file that is in the tree, or a link that
+  leads into it, is passed over. So `node_modules/.bin/node` is never run, even
+  when it is first on `PATH`.
+- Each command starts in `/`, without a shell, with a 3 second limit and 16 KiB
+  of output. Its environment holds `PATH`, `HOME`, `LC_ALL` and settings that
+  tell Corepack, Go and rustup not to download anything.
+- A version manager shim answers from `/`, so it reports its default version and
+  not the one a file in the repo selects.
+- A macOS placeholder in `/usr/bin` that would offer to install the real tool
+  counts as not installed.
+- The engine is opened only if settings or `--docker-socket` name it. Nothing is
+  created, pulled, started or removed. Without an engine the scan says so and
+  goes on.
+
+### Matching rules
+
+| Need | Rule | Result |
+| --- | --- | --- |
+| An app whose image a file names | `declared-image` | Container from that image. |
+| An app with a start command, and its runtime installed at a version the repo accepts | `native-runtime` | Native. The port flag of a known dev server is bound to the run's port. |
+| The same app, with the runtime missing or wrong, and the runtime image already local | `runtime-image` | Container from the runtime image, with the app folder mounted read-only. Always a `DETECT_MOUNT` decision. |
+| A backing service that a recipe covers | `service-recipe` | Container at the version the facts name, with the recipe's generated password. |
+| A backing service with no recipe | `service-image` | Container from the named image. |
+| A backing service whose named version is not local, with another version of it local | `service-nearest` | Container from the nearest local version. Always a `DETECT_VERSION_NEAREST` decision. |
+| A migration or seed job | `job-app-runner` | A `beforeReady` job in the app's runner, with the app's environment. It needs the database. |
+| An env key that names one detected service, such as `DATABASE_URL` or `REDIS_URL` | `env-connection` | Bound to the run's address for that service, with its generated password. |
+
+Runtime versions agree when one continues the other or satisfies its range. See
+[Merge rules](#merge-rules). An installed `20.11.1` matches `.nvmrc` `20` and
+`>=20`.
+
+A need with no safe match becomes a decision. sbx never picks for you, never
+pulls an image and never installs a runtime.
+
+| Code | Meaning |
+| --- | --- |
+| `DETECT_RUNTIME_MISSING` | The runtime is not installed, and its image is not local. |
+| `DETECT_RUNTIME_VERSION` | The installed runtime is another version than the repo asks for. |
+| `DETECT_IMAGE_NOT_LOCAL` | The engine does not hold the image. Pull it yourself, then draft again. |
+| `DETECT_VERSION_NEAREST` | The draft uses another local version of the image. |
+| `DETECT_MOUNT` | The draft asks for the `mount` capability. See [Mounting the tree](#mounting-the-tree-into-a-container). |
+| `DETECT_COMMAND` | The start command needs a shell or is unknown. Write `argv` yourself. |
+| `DETECT_JOB` | A job has no clear command or no runner to share. |
+| `DETECT_EXTERNAL_API` | A client library of an outside API, such as S3. Choose a fake or leave it out. |
+| `DETECT_ENVIRONMENT` | An env key with no safe binding. Choose `drop`, or `bind` to a fake. |
+| `PROVIDER_UNBOUND` | Containers are needed and no engine answered. The message says how to set one up. |
+| `DETECT_CONFLICT` | Passed on from detection, such as two app folders. |
+
+### The proposal
+
+`init --detect` prints JSON with `version: 1`:
+
+| Field | Holds |
+| --- | --- |
+| `draft` | The overlay as YAML text, with its comments. |
+| `overlay` | The same overlay as data. |
+| `file` | Where `--write` puts it: `.sbx/sandbox.yaml`. `written` is set after a write. |
+| `proposal` | One row per item: what is proposed, its tier and its evidence in a sentence. |
+| `matching` | One row per choice: `item`, `runner`, `rule`, `why`, the `facts` and what the `machine` showed. |
+| `decisions`, `unresolved` | The open decisions, each with a code, the item and a message. |
+| `machine` | The scan: `engines`, `runtimes`, `managers` and `images`. |
+| `warnings`, `limits` | As in the `detect` report. |
+
+For the [worked fixture](test/fixtures/detect/worked) with a `.env.example`, on
+a machine with Docker, Node 20.11.1 and local `postgres:16` and `redis:7`
+images, the draft is:
+
+```yaml
+# DECISION NEEDED (DETECT_ENVIRONMENT): STRIPE_SECRET_KEY (from .env.example). Choose drop, or bind to a fake.
+apiVersion: sandbox/v1alpha2
+source: {kind: detected}
+services:
+  web:
+    run: native          # evidence: package.json:6 (configured); node 20.11.1 matches .nvmrc:1
+    argv: [npm, run, dev, --, --port, "${services.web.hostPort}"]
+    endpoint: {port: auto}  # the run chooses the port and passes it as SBX_PORT
+    needs: [migrate, redis]
+  postgres:
+    run: container       # evidence: .github/workflows/ci.yml:14 (declared); also prisma/schema.prisma:2 (configured), ...; postgres recipe
+    image: postgres:16
+    endpoint: {port: 5432}  # evidence: .github/workflows/ci.yml:18 (declared)
+  redis:
+    run: container       # evidence: .github/workflows/ci.yml:20 (declared); also package-lock.json:9 (inferred), ...; redis recipe
+    image: redis:7
+    endpoint: {port: 6379}  # evidence: .github/workflows/ci.yml:22 (declared)
+jobs:
+  migrate:
+    stage: beforeReady   # evidence: prisma/migrations/0001_init/migration.sql:1 (configured)
+    argv: [npx, prisma, migrate, deploy]
+    needs: [postgres]
+environment:
+  - services: [web, migrate]
+    bind:
+      # REVIEW: evidence: .env.example:1 (inferred); matched to postgres
+      DATABASE_URL: "postgres://postgres:${generated.pg-password}@127.0.0.1:${services.postgres.hostPort}/postgres"
+      # REVIEW: evidence: .env.example:2 (inferred); matched to redis
+      REDIS_URL: "redis://127.0.0.1:${services.redis.hostPort}"
+  - services: [postgres]
+    bind:
+      # evidence: .github/workflows/ci.yml:16 (declared); postgres recipe generates it, a value is never read
+      POSTGRES_PASSWORD: "${generated.pg-password}"
+  # DECISION NEEDED: STRIPE_SECRET_KEY (from .env.example). Choose drop, or bind to a fake.
+```
+
+- Each line that comes from a file names the file, the line and the tier.
+- `REVIEW:` marks a guess: an inferred fact, a default port or a mount.
+- `DECISION NEEDED` marks what you must settle before the plan is complete.
+- The draft holds no secret. It has env key names, references such as
+  `${services.postgres.hostPort}` and `${generated.pg-password}`, and nothing
+  read from an env file or a CI variable.
+
+`--write` creates `.sbx/sandbox.yaml` for its owner only (mode `0600`, in a
+`0700` folder). It never replaces a file. If the tree already holds an overlay,
+at `sandbox.yaml`, `.sbx/sandbox.yaml` or in a frontend language, it stops with
+`CONFIG_EXISTS`. Remove or rename that file first.
+
+### `sandbox/v1alpha2`
+
+`sandbox/v1alpha2` is `sandbox/v1alpha1` with four additions. A `v1alpha1`
+overlay is read exactly as before and compiles to the same plan.
+
+| Addition | Meaning |
+| --- | --- |
+| `source: {kind: detected}` | The overlay is self-contained and was drafted by `init --detect`. Each entry under `services` is a workload of its own, with no `workload` block. The env keys its rules bind are declared for it. |
+| `environment[].services: [a, b]` | A list selects each named workload exactly. |
+| `${generated.<name>}` | A random test value made for each run: 24 bytes as hex. Every use of one name gets the same value. It is allowed in environment values only. The plan, the grant and the reports hold the reference and never the value. Logs redact it. |
+| `services.<id>.mount: {path, target}` | Asks for the `mount` capability, described below. |
+
+The planner also finds `.sbx/sandbox.yaml` when the tree root has no
+`sandbox.yaml`. Having both is an error, as for any two overlays. The schema is
+published at [`schema/sandbox-v1alpha2.json`](schema/sandbox-v1alpha2.json).
+
+### Mounting the tree into a container
+
+Until now a container could never see a host path. The `mount` capability is the
+one exception, and it is narrow:
+
+```yaml
+services:
+  web:
+    run: container
+    image: node:20
+    mount: {path: ".", target: /workspace}   # read-only, always
+    argv: [npm, run, dev, --, --port, "3000", --hostname, "0.0.0.0"]
+    endpoint: {port: 3000}
+```
+
+- One mount per workload. `path` is a real directory inside the tree. No part of
+  it may be a link.
+- It is always read-only. The overlay has no field that asks for more.
+- `target` is an absolute path in the container. System directories such as
+  `/proc`, `/etc` and `/run` are refused. The command starts in `target`.
+- It needs a local `image`. It can't be combined with `build`, and no volume may
+  sit at or under `target`.
+- Trust review lists it as a `mount` row with the real host directory. A run
+  without that row in its grant stops with `TRUST_MOUNT`. The directory is
+  checked again just before the container is created.
+- The engine must list the `mount` capability. Docker does. Podman does not,
+  and a runtime plug-in has it only by declaring it. On an engine without it,
+  `validate` fails with `PROVIDER_CAPABILITY`, and the engine is never sent a
+  mount request.
+- Docker gets exactly one read-only bind of that directory. Its request check
+  refuses any other bind, a writable bind and a bind the grant didn't name.
+  `engineOptions` can't add one.
+
+Know the risks before you approve it:
+
+- **The container can read every file in that directory.** That includes `.git`,
+  a real `.env` and anything else `detect` refuses to open. Mount a subfolder if
+  the app allows it.
+- **Read-only limits what works.** The app can't write a build cache or install
+  packages into the tree, and a native dependency built for your host may not
+  load in the container. Installing the runtime is the better fix. The mount is
+  a fallback.
+- The image is still code you chose to run. The mount doesn't make it safer.
+
+`init --detect` proposes a mount only when the runtime is missing or wrong, the
+runtime image is already local and the engine can mount. The draft marks it for
+review, and it is always a `DETECT_MOUNT` decision.
 
 ## The default Compose plan
 

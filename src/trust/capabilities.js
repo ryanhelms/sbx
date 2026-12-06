@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { projectPath } from '../plan/config.js';
+import { treeMount } from '../plan/workloads.js';
 import { walkPlan } from '../plan/walk.js';
 import { deny, digest, outsideCheckouts, resolveExecutable } from './identity.js';
 
@@ -86,7 +87,7 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
     }
   }
 
-  for (const { id, image, build, ports, storage, networkAliases } of capabilities.containers) {
+  for (const { id, image, build, ports, storage, networkAliases, mount: tree } of capabilities.containers) {
     const { location, argv, argvData, entrypoint } = workloads.get(id);
     if (image) add('image', id, { image }, location);
     if (build) {
@@ -96,6 +97,14 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
     }
     for (const { location: at, ...port } of ports) add('publication', id, port, at);
     for (const { location: at, ...mount } of storage) add('mount', id, mount, at);
+    if (tree) {
+      // The one host path a container may see. The row names the real directory, so a grant for
+      // one checkout never covers the same path in another.
+      if (await treeMount(root, tree.path, tree.location) !== tree.path || tree.readOnly !== true) {
+        deny('TRUST_MOUNT', 'A resolved mount path changed during preflight.', tree.location);
+      }
+      add('mount', id, { kind: 'tree', host: join(root, tree.path), target: tree.target, readOnly: true }, tree.location);
+    }
     for (const alias of networkAliases ?? []) add('alias', id, { alias }, location);
     add('command', id, { phase: 'container' }, location, { argv: argvData ?? argv, entrypoint });
   }
@@ -189,6 +198,12 @@ export function requireCapabilities(requests, approved) {
       deny(denialCodes[kind] ?? 'TRUST_CAPABILITY', `The ${kind} capability is outside the approved grant.`, location);
     }
   }
+}
+
+/** The tree mounts among checked capability rows, as the run hands them to an engine. */
+export function approvedMounts(capabilities) {
+  return capabilities.filter(({ kind, scope }) => kind === 'mount' && scope.kind === 'tree' && scope.readOnly === true)
+    .map(({ id, scope: { host, target } }) => ({ id, source: host, target }));
 }
 
 /** The plug-in versions a grant approved, as the plug-in host takes them. */

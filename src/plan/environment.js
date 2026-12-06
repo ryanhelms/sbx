@@ -51,8 +51,9 @@ export function makeEnvironmentRules(inventory, config) {
   }
   for (const [index, spec] of (config.data.environment ?? []).entries()) {
     const at = (...keys) => config.at('environment', index, ...keys);
-    const exact = typeof spec.services === 'string';
-    const ids = exact ? [spec.services] : spec.services.workloads;
+    // A list selects each of its workloads exactly, as if the rule were written once for each.
+    const exact = typeof spec.services === 'string' || Array.isArray(spec.services);
+    const ids = exact ? [spec.services].flat() : spec.services.workloads;
     const priority = exact ? 'exact' : 'group';
     const group = exact ? undefined : spec.services.group;
     if (group) {

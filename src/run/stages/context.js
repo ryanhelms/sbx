@@ -22,9 +22,9 @@ export function createContext({ plan, executables, plugins, run, prepared, log }
   const seeds = new Map();
   const jobStates = new Map([...jobs].map(([id, { status }]) => [id, { status }]));
   const values = runtimeValues(plan, workloads, endpoints, listeners, fixtures, runtime.secrets);
-  const passwords = Object.values(values.identities).map(({ password }) => password);
+  const passwords = [...Object.values(values.identities).map(({ password }) => password), ...values.secrets];
   const redact = (value) => passwords.reduce((text, password) => text.replaceAll(password, '[redacted]'), value);
-  const containers = containerLauncher(run, engine, values);
+  const containers = containerLauncher(run, engine, values, undefined, prepared.mounts);
   const cancel = new AbortController();
   const signal = runtime.signal ? AbortSignal.any([cancel.signal, runtime.signal]) : cancel.signal;
   const home = join(run.workPath, 'home');
@@ -35,6 +35,7 @@ export function createContext({ plan, executables, plugins, run, prepared, log }
   function carriesSensitive(data, workload) {
     return references(data).some(({ phase, field, target }) => {
       if (phase === 'identity') return field === 'password';
+      if (phase === 'generated') return true;
       if (phase === 'environment') {
         return carriesSensitive(workload.environment.find(({ key }) => key === field)?.value, workload);
       }

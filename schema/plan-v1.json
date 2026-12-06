@@ -132,10 +132,13 @@
       "properties": {
         "kind": { "const": "reference" },
         "path": { "type": "string" },
-        "namespace": { "enum": ["inputs", "env", "fixture", "services", "listeners", "identities"] },
+        "namespace": { "enum": ["inputs", "env", "fixture", "services", "listeners", "identities", "generated"] },
         "target": { "description": "The workload, listener or identity that provides the value.", "type": "string" },
         "field": { "type": "string" },
-        "phase": { "enum": ["input", "identity", "environment", "fixture", "listener", "output", "hostEndpoint", "containerEndpoint"] },
+        "phase": {
+          "description": "`generated` is a ${generated.<name>} reference: `field` is the name, and the value exists only inside a run.",
+          "enum": ["input", "identity", "environment", "fixture", "listener", "output", "hostEndpoint", "containerEndpoint", "generated"]
+        },
         "type": { "enum": ["string", "number", "boolean"] },
         "domain": { "$ref": "#/definitions/valueType" }
       }
@@ -218,6 +221,17 @@
         "readOnly": { "type": "boolean" },
         "noCopy": { "type": "boolean" },
         "lifetime": { "const": "run" },
+        "location": { "$ref": "#/definitions/location" }
+      }
+    },
+    "treeMount": {
+      "description": "One directory of the tree, mounted read-only into a container. `path` is relative to the tree root. The command starts in `target`.",
+      "type": "object", "additionalProperties": false, "required": ["kind", "path", "target", "readOnly", "location"],
+      "properties": {
+        "kind": { "const": "tree" },
+        "path": { "type": "string" },
+        "target": { "type": "string" },
+        "readOnly": { "const": true },
         "location": { "$ref": "#/definitions/location" }
       }
     },
@@ -316,6 +330,7 @@
         "networkAliases": { "description": "Fakes this container answers for on the run network.", "$ref": "#/definitions/strings" },
         "ports": { "type": "array", "items": { "$ref": "#/definitions/publication" } },
         "storage": { "type": "array", "items": { "$ref": "#/definitions/mount" } },
+        "mount": { "$ref": "#/definitions/treeMount" },
         "probe": { "$ref": "#/definitions/probe" },
         "environment": { "type": "array", "items": { "$ref": "#/definitions/decision" } },
         "outputs": {
@@ -495,7 +510,8 @@
               "build": { "$ref": "#/definitions/build" },
               "ports": { "type": "array", "items": { "$ref": "#/definitions/publication" } },
               "storage": { "type": "array", "items": { "$ref": "#/definitions/mount" } },
-              "networkAliases": { "$ref": "#/definitions/strings" }
+              "networkAliases": { "$ref": "#/definitions/strings" },
+              "mount": { "$ref": "#/definitions/treeMount" }
             }
           }
         },

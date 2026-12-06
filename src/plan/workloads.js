@@ -1,4 +1,5 @@
 import { environment } from '../compose/environment.js';
+import { relative, resolve } from 'node:path';
 import { isExpression } from '../compose/fields.js';
 import { inventoryVersion } from '../inventory.js';
 import { readSource } from '../sources/index.js';
@@ -17,8 +18,16 @@ export function needList(needs = [], at) {
   });
 }
 
+// A detected overlay holds no `workload` block: the service entry is the whole declaration.
 function localWorkload(id, config) {
   const spec = own(config.data.services, id).workload;
+  if (!spec) {
+    const location = config.at('services', id);
+    return {
+      id, role: 'long-running', location, profile: { anyOf: [] }, ports: [], dependencies: [], storage: [], environment: [],
+      environmentFiles: [],
+    };
+  }
   const at = (...keys) => config.at('services', id, 'workload', ...keys);
   const env = config.node('services', id, 'workload').entries.get('env');
   const dependencies = needList(spec.needs, (index) => at('needs', index));
@@ -47,15 +56,19 @@ export async function createInventory(tree, config, requestedCompose, plugins) {
   if (source?.kind === 'compose' && source.path !== undefined) {
     await projectPath(tree.root, source.path, 'file', config.at('source', 'path'));
   }
+  // A detected overlay declares every workload itself, as a self-contained overlay does. Its facts were
+  // read once, by `init --detect`. Nothing here reads the repo's other files again.
+  const detected = source?.kind === 'detected';
   const discovered = await readSource(tree.root, {
-    kind: source?.kind ?? 'compose', path: requestedCompose ?? source?.path, reader: source?.reader, configFile: config.file,
-    location: source ? config.at('source') : undefined,
+    kind: detected ? 'overlay' : source?.kind ?? 'compose', path: requestedCompose ?? source?.path, reader: source?.reader,
+    configFile: config.file, location: source ? config.at('source') : undefined,
   }, { redactErrors: true, plugins });
+  if (detected) discovered.source = { ...discovered.source, kind: 'detected' };
   const { workloads } = discovered;
   const ids = new Set(workloads.map(({ id }) => id));
   const origins = new Map(workloads.map(({ id }) => [id, 'compose']));
   for (const [id, service] of entries(services)) {
-    if (service.workload) {
+    if (service.workload || detected) {
       if (ids.has(id)) fail('WORKLOAD_COLLISION', 'A workload declaration must use an unused ID.', config.at('services', id, 'workload'));
       ids.add(id);
       workloads.push(localWorkload(id, config));
@@ -76,7 +89,38 @@ export async function createInventory(tree, config, requestedCompose, plugins) {
       storage: [], environment: environment(env, id), environmentFiles: [], command: spec.argv,
     });
   }
+  if (detected) declareRuleKeys(config, workloads);
   return [{ version: inventoryVersion, tree, ...discovered }, origins];
+}
+
+// A detected workload has no source that lists its environment keys. The keys its rules bind or
+// generate are the declaration, so each becomes a row for the rule to decide.
+function declareRuleKeys(config, workloads) {
+  const byId = new Map(workloads.map((workload) => [workload.id, workload]));
+  for (const [index, spec] of (config.data.environment ?? []).entries()) {
+    const ids = typeof spec.services === 'string' ? [spec.services] : spec.services.workloads ?? spec.services;
+    for (const action of ['bind', 'generate']) {
+      for (const key of Object.keys(spec[action] ?? {})) {
+        for (const workload of ids.map((id) => byId.get(id)).filter(Boolean)) {
+          if (workload.environment.some((row) => row.key === key)) continue;
+          workload.environment.push({
+            workload: workload.id, key, kind: 'missing', location: config.at('environment', index, action, key),
+            origin: { kind: 'detected' },
+          });
+        }
+      }
+    }
+  }
+}
+
+// The one host path a container can be given. It must be a real directory of the tree at its own
+// path: a link anywhere on the way could point the mount at another place after review.
+export async function treeMount(root, path, location) {
+  const canonical = await projectPath(root, path, 'directory', location);
+  if (canonical !== (relative(root, resolve(root, path)) || '.')) {
+    fail('UNSAFE_MOUNT', 'A mounted directory cannot be, or be reached through, a link.', location);
+  }
+  return canonical;
 }
 
 export function planProfiles(config, inventory, requested) {
@@ -183,9 +227,10 @@ function volumes(source, declared) {
   });
 }
 
-const runtimeFields = ['argv', 'cwd', 'image', 'build', 'endpoint', 'storage', 'probe', 'watch', 'outputs', 'addEnv', 'engineOptions'];
+const runtimeFields = ['argv', 'cwd', 'image', 'build', 'endpoint', 'storage', 'probe', 'watch', 'outputs', 'addEnv',
+  'engineOptions', 'mount'];
 const nativeOnly = ['cwd', 'watch'];
-const containerOnly = ['image', 'build', 'storage'];
+const containerOnly = ['image', 'build', 'storage', 'mount'];
 
 export async function classifyWorkload(workload, origin, config, defaults, tree, declaredVolumes) {
   const { id, location, role } = workload;
@@ -295,5 +340,14 @@ export async function classifyWorkload(workload, origin, config, defaults, tree,
   result.storage = overlay.storage || base.storage
     ? volumes(storage.map((mount, index) => ({ kind: 'volume', ...mount, location: from('storage', index) })))
     : volumes(workload.storage, declaredVolumes);
+  if (overlay.mount) {
+    const { path, target } = overlay.mount;
+    if (result.build || result.storage.some((volume) => volume.target === target || volume.target.startsWith(target + '/'))) {
+      fail('UNSAFE_MOUNT', 'A tree mount needs a local image and a target that holds no volume.', at('mount'));
+    }
+    // Always read-only. The overlay has no field that could ask for more.
+    result.mount = { kind: 'tree', path: await treeMount(tree.root, path, at('mount', 'path')), target, readOnly: true,
+      location: at('mount') };
+  }
   return result;
 }

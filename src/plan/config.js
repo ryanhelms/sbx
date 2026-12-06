@@ -2,6 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import Ajv from 'ajv';
 import schema from '../../schema/sandbox-v1alpha1.json' with { type: 'json' };
+import next from '../../schema/sandbox-v1alpha2.json' with { type: 'json' };
 import { decodeYaml, toData } from '../compose/yaml.js';
 import { DiscoveryError } from '../errors.js';
 import { confinedPath, isWithin, readText } from '../files.js';
@@ -11,7 +12,10 @@ export const apiVersion = schema.properties.apiVersion.const;
 export const defaultConfig = 'sandbox.yaml';
 export const frontendDirectory = '.sbx';
 export const maxConfigBytes = 512 * 1024;
-const validate = new Ajv({ allErrors: true, ownProperties: true, strict: true, strictRequired: false, strictTypes: false }).compile(schema);
+// The version `init --detect` writes. It adds to v1alpha1 and changes nothing in it.
+export const detectedVersion = next.properties.apiVersion.const;
+const ajv = new Ajv({ allErrors: true, ownProperties: true, strict: true, strictRequired: false, strictTypes: false });
+const validators = { [apiVersion]: ajv.compile(schema), [detectedVersion]: ajv.compile(next) };
 
 export function fail(code, message, location) {
   throw new DiscoveryError(code, message, location);
@@ -33,7 +37,7 @@ function pointer(path) {
   return path.split('/').slice(1).map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
 }
 
-function schemaLocation(document) {
+function schemaLocation(document, validate) {
   const errors = validate.errors.filter(({ keyword }) => !['if', 'oneOf', 'anyOf', 'propertyNames'].includes(keyword));
   const candidates = errors.map(({ keyword, instancePath, params }) => ({
     path: pointer(instancePath),
@@ -85,12 +89,26 @@ async function present(path) {
   }
 }
 
-// `sandbox.yaml` at the root, or one frontend file under `.sbx/`. Two of them would leave the choice to chance.
-async function discover(root) {
-  const names = [defaultConfig, ...frontends.types().flatMap((type) => frontends.get(type).extensions)
-    .map((extension) => join(frontendDirectory, 'sandbox' + extension))];
+/** Every overlay file the tree holds, in the order discovery looks for them. */
+export async function configFiles(root) {
+  const names = [defaultConfig, join(frontendDirectory, defaultConfig),
+    ...frontends.types().flatMap((type) => frontends.get(type).extensions)
+      .map((extension) => join(frontendDirectory, 'sandbox' + extension))];
   const found = [];
   for (const name of names) if (await present(resolve(root, name))) found.push(name);
+  return found;
+}
+
+/** Schema errors of overlay data under its own API version, or null when it fits. */
+export function overlayErrors(data) {
+  const validate = validators[own(data, 'apiVersion')];
+  return validate && validate(data) ? null : validate?.errors ?? [];
+}
+
+// `sandbox.yaml` at the root or under `.sbx/`, or one frontend file under `.sbx/`. Two of them would
+// leave the choice to chance.
+async function discover(root) {
+  const found = await configFiles(root);
   if (found.length > 1) {
     fail('CONFIG_AMBIGUOUS', `The tree holds ${found.join(' and ')}. Keep one, or choose one with --config.`,
       { file: found[1], line: 1, column: 1 });
@@ -107,7 +125,7 @@ export async function readOverlay(root, requested, { check = true, signal } = {}
   const candidate = resolve(root, name ?? defaultConfig);
   const file = isWithin(root, candidate) ? relative(root, candidate) : candidate;
   const fallback = { file, line: 1, column: 1 };
-  if (name === undefined) return { data: {}, file: null, at: () => fallback };
+  if (name === undefined) return { data: {}, file: null, version: apiVersion, at: () => fallback };
   let document;
   let frontend;
   if (frontendFor(candidate)) {
@@ -133,17 +151,21 @@ export async function readOverlay(root, requested, { check = true, signal } = {}
     document = decodeYaml(await readText(path, maxConfigBytes, fallback), file, { redactErrors: true });
   }
   const data = toData(document);
+  const version = typeof own(data, 'apiVersion') === 'string' ? data.apiVersion : apiVersion;
   const at = (...keys) => {
     const node = nodeAt(document, keys);
     return node.keyLocation ?? node.location;
   };
   if (check) {
-    if (own(data, 'apiVersion') !== undefined && own(data, 'apiVersion') !== apiVersion) {
+    if (own(data, 'apiVersion') !== undefined && !Object.hasOwn(validators, own(data, 'apiVersion'))) {
       fail('UNSUPPORTED_VERSION', 'This overlay API version is unsupported.', at('apiVersion'));
     }
-    if (!validate(data)) fail('INVALID_OVERLAY', 'The overlay does not match the sandbox/v1alpha1 schema.', schemaLocation(document));
+    const validate = validators[version];
+    if (!validate(data)) {
+      fail('INVALID_OVERLAY', `The overlay does not match the ${version} schema.`, schemaLocation(document, validate));
+    }
   }
-  return { data, file, at, node: (...keys) => nodeAt(document, keys), ...(frontend && { frontend }) };
+  return { data, file, at, version, node: (...keys) => nodeAt(document, keys), ...(frontend && { frontend }) };
 }
 
 export async function projectPath(root, path, type, location, { future = false } = {}) {

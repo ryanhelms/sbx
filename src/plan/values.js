@@ -52,7 +52,8 @@ export async function compileInputs(config, root) {
   return inputs;
 }
 
-export function valueCompiler(plans, inputs, listeners, identities) {
+// `generated` allows `${generated.<name>}`, which only a sandbox/v1alpha2 overlay may use.
+export function valueCompiler(plans, inputs, listeners, identities, { generated = false } = {}) {
   function invalid(location) {
     fail('INVALID_REFERENCE', 'Use a declared input, identity, endpoint or output reference available to this consumer.', location);
   }
@@ -69,12 +70,17 @@ export function valueCompiler(plans, inputs, listeners, identities) {
     const endpoint = new RegExp(`^(services|listeners)\\.(${id})\\.(hostPort|host|port|origin)$`).exec(path);
     const output = new RegExp(`^services\\.(${id})\\.outputs\\.(${id})$`).exec(path);
     const identity = /^identities\.([A-Za-z0-9_-]+)\.(username|email|password)$/.exec(path);
+    const secret = generated && /^generated\.([a-z][a-z0-9-]{0,47})$/.exec(path);
     let type;
     let target;
     let phase;
     let field;
     let namespace;
-    if (identity) {
+    if (secret) {
+      // The plan keeps the name only. The value is made when a run starts and never leaves it.
+      if (options.inputsOnly || !caller || options.output) invalid(location);
+      [namespace, field, phase, type] = ['generated', secret[1], 'generated', 'string'];
+    } else if (identity) {
       [, target, field] = identity;
       if (options.inputsOnly || !caller || !identities.has(target) ||
           (field === 'password' && !options.identityPassword)) invalid(location);

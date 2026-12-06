@@ -44,7 +44,8 @@ export function runWorkloads(options, authority, runtime) {
   const processes = runtime.processes ?? runtimeProviders.get('native').open();
   const verifyListener = listenerVerifier(runtime.verifyListener);
   return superviseRun(options, authority, {
-    ...runtime, managed: true, processes, preflight: (plan, executables) => prepareRuntime(plan, executables, runtime.engine),
+    ...runtime, managed: true, processes,
+    preflight: (plan, executables, mounts) => prepareRuntime(plan, executables, runtime.engine, mounts),
   }, (checked) => execute(checked, options, authority, runtime, processes, verifyListener));
 }
 
