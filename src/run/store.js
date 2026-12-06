@@ -86,6 +86,15 @@ function validResource(run, resource) {
     (resource.stamp === undefined || typeof resource.stamp === 'string');
 }
 
+// What a run keeps of the provider bound to one port. A record written before providers were journaled has none.
+const isMap = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const validProvider = (entry) => isMap(entry) && typeof entry.instance === 'string' && entry.instance.length > 0 &&
+  typeof entry.type === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(entry.type) &&
+  (entry.version === null || typeof entry.version === 'string') && isMap(entry.options) &&
+  Object.values(entry.options).every((value) => ['string', 'number', 'boolean'].includes(typeof value));
+const validProviders = (providers) => providers === undefined || (isMap(providers) &&
+  Object.entries(providers).every(([port, entry]) => ['runtime', 'processes'].includes(port) && validProvider(entry)));
+
 function checkRecord(run, id, storeId) {
   if (run?.version !== runVersion || run.id !== id || run.storeId !== storeId ||
       !validId(run.generation) || typeof run.tree !== 'string' || !isAbsolute(run.tree) ||
@@ -93,7 +102,7 @@ function checkRecord(run, id, storeId) {
       (run.expiresAt !== null && !Number.isFinite(run.expiresAt)) ||
       (run.managed !== undefined && typeof run.managed !== 'boolean') ||
       (run.expireWhenTreeVanishes !== undefined && typeof run.expireWhenTreeVanishes !== 'boolean') ||
-      (run.engine !== null && (typeof run.engine !== 'string' || !run.engine)) ||
+      (run.engine !== null && (typeof run.engine !== 'string' || !run.engine)) || !validProviders(run.providers) ||
       !Array.isArray(run.resources) || !run.resources.every((resource) => validResource(run, resource)) ||
       (run.resources.length > 0 && run.engine === null) ||
       !Array.isArray(run.processes) || !run.processes.every((item) => isProcessIdentity(item) &&

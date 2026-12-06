@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, cp, mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -249,4 +249,80 @@ test('review is read-only, checkout policy is rejected, and operator mutations r
   assert.equal(revoked.grantId, grantId);
   await writeFile(join(tree, 'sandbox.yaml'), JSON.stringify(manifest));
   failure(cli(fixture, 'check', tree), 'TRUST_NOT_ENROLLED');
+});
+
+test('a grant records the provider type and version of each port the plan uses, and another one needs a new review', async (t) => {
+  const fixture = await workspace(t);
+  const { tree, sandbox, authority } = fixture;
+  await configure(tree);
+  const { reviewTrust, checkTrust, withApprovedPlan } = await import('../src/trust/index.js');
+  const { digest } = await import('../src/trust/identity.js');
+  const { builtinVersion } = await import('../src/run/providers.js');
+  assert.match(builtinVersion, /^\d+\.\d+\.\d+/);
+  const docker = { type: 'docker', version: builtinVersion };
+  const native = { type: 'native', version: builtinVersion };
+  const withProviders = (runtime, processes = { instance: 'native', options: {}, ...native }) => ({ ...authority, providers: { runtime, processes } });
+
+  // The review shows the instance behind each port. The grant holds the type and version only.
+  const review = await reviewTrust({ tree }, authority);
+  assert.deepEqual(review.providers, { runtime: { ...docker, instance: 'docker' }, processes: { ...native, instance: 'native' } });
+  const { grantId } = await enroll(tree, authority);
+  assert.equal(grantId, review.reviewId);
+  const file = join(authority.grantStore, (await readdir(authority.grantStore))[0]);
+  const grant = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual(grant.policy.providers, { runtime: docker, processes: native });
+
+  // The instance name and its socket are machine facts. Another machine's name and path fit the same grant.
+  const desk = withProviders({ instance: 'docker-desk', options: { socket: '/machine/desk.sock' }, ...docker });
+  assert.equal((await checkTrust({ tree }, desk)).grantId, grantId);
+  const shown = await reviewTrust({ tree }, desk);
+  assert.equal(shown.reviewId, grantId);
+  assert.equal(shown.providers.runtime.instance, 'docker-desk');
+  assert.ok(!JSON.stringify(shown).includes('/machine/desk.sock'));
+
+  // Another type or version on either port is outside the grant, and its review has another ID.
+  const effects = [];
+  for (const changed of [
+    withProviders({ instance: 'docker', options: {}, type: 'podman', version: builtinVersion }),
+    withProviders({ instance: 'docker', options: {}, type: 'docker', version: '99.0.0' }),
+    withProviders({ instance: 'docker', options: {}, type: 'docker', version: null }),
+    withProviders(desk.providers.runtime, { instance: 'native', options: {}, type: 'jail', version: builtinVersion }),
+    withProviders(desk.providers.runtime, { instance: 'native', options: {}, type: 'native', version: '99.0.0' }),
+  ]) {
+    await assert.rejects(checkTrust({ tree }, changed), { code: 'TRUST_PROVIDER' });
+    await assert.rejects(withApprovedPlan({ tree }, changed, () => effects.push('ran')), { code: 'TRUST_PROVIDER' });
+    assert.notEqual((await reviewTrust({ tree }, changed)).reviewId, grantId);
+  }
+  assert.deepEqual(effects, []);
+
+  // The command resolves the machine's settings: an instance defined there appears in the review.
+  await mkdir(join(sandbox, 'sbx'));
+  await writeFile(join(sandbox, 'sbx', 'config.yaml'), 'apiVersion: sbx.config/v1alpha1\n' +
+    'providers:\n  docker-desk: {type: docker, socket: /machine/desk.sock}\nbindings:\n  runtime: docker-desk\n');
+  const args = ['--exec-dir', authority.executableDirs[0]];
+  const listed = success(cli(fixture, 'review', tree, args));
+  assert.deepEqual(listed.providers.runtime, { ...docker, instance: 'docker-desk' });
+  assert.equal(listed.reviewId, grantId);
+  assert.equal(success(cli(fixture, 'check', tree)).grantId, grantId);
+
+  // A grant written before providers were recorded stands for the built-in types.
+  const { providers, ...policy } = grant.policy;
+  const rewrite = (changed) => writeFile(file, JSON.stringify({ grantId: digest(changed), policy: changed }));
+  await rewrite(policy);
+  for (const current of [authority, desk]) assert.equal((await checkTrust({ tree }, current)).grantId, digest(policy));
+  assert.notEqual(digest(policy), grantId);
+  await assert.rejects(checkTrust({ tree }, withProviders({ instance: 'podman', options: {}, type: 'podman', version: '5.0.0' })),
+    { code: 'TRUST_PROVIDER' });
+  // A grant that names providers must name every port the plan uses, in a valid shape.
+  await rewrite({ ...policy, providers: { runtime: docker } });
+  await assert.rejects(checkTrust({ tree }, authority), { code: 'TRUST_PROVIDER' });
+  await rewrite({ ...policy, providers: { runtime: { type: 7 } } });
+  await assert.rejects(checkTrust({ tree }, authority), { code: 'TRUST_POLICY' });
+
+  // A port the plan does not use is not recorded, and its provider does not matter.
+  await rm(join(tree, 'sandbox.yaml'));
+  const containers = await reviewTrust({ tree }, authority);
+  assert.deepEqual(containers.providers, { runtime: { ...docker, instance: 'docker' } });
+  await enroll(tree, authority);
+  await checkTrust({ tree }, withProviders(desk.providers.runtime, { instance: 'native', options: {}, type: 'jail', version: '1.0.0' }));
 });

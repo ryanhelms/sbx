@@ -1,7 +1,7 @@
 import { lstat } from 'node:fs/promises';
 import { DiscoveryError } from '../errors.js';
 import { defaultGrantStore, defaultRunStore } from '../stores.js';
-import { engineFlags, resolveProviders } from '../wiring/index.js';
+import { engineFlags, loadWiring, openInstance, resolvePort, resolveProviders } from '../wiring/index.js';
 import { checkRun } from './checks.js';
 import { RunError } from './errors.js';
 import { readRunLogins } from './logins.js';
@@ -45,39 +45,56 @@ export async function runCommand(command, values, id, launcher, onReady, write) 
     }
   }
 
-  // `up` reads the checkout's settings. Cleanup reads only machine-owned files, so a checkout cannot break it.
-  const providers = await resolveProviders({
-    tree: values.tree, profile: values.profile, flags: engineFlags(values), repo: command === 'up',
-  });
+  const flags = engineFlags(values);
+  if (command !== 'up') return cleanUp(command, options, values, flags);
+  // Only `up` reads the checkout's settings.
+  const providers = await resolveProviders({ tree: values.tree, profile: values.profile, flags });
   const engine = providers.open('runtime');
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  process.on('SIGINT', cancel);
+  process.on('SIGTERM', cancel);
   try {
-    if (command === 'up') {
-      const stop = new AbortController();
-      const cancel = () => stop.abort();
-      process.on('SIGINT', cancel);
-      process.on('SIGTERM', cancel);
-      try {
-        let reported = false;
-        const authority = { launcher, grantStore: values['grant-store'] ?? defaultGrantStore() };
-        const { record, issues } = await runWorkloads(values, authority, {
-          ...options, engine, createStore: values['run-store'] === undefined, signal: stop.signal,
-          onReady: (result) => { reported = true; onReady(result); },
-        });
-        if (issues.length) throw new RunError('RUN_CLEANUP_PENDING', 'The run stopped with cleanup pending.',
-          { runId: record.id, log: record.summary?.log, issues });
-        if (reported) return undefined;
-        const { id, generation, revision, status } = record;
-        return { version: runVersion, id, generation, revision, status, seeds: record.summary?.seeds };
-      } finally {
-        process.off('SIGINT', cancel);
-        process.off('SIGTERM', cancel);
-      }
-    }
-    const cleanup = { ...options, engine, processes: providers.open('processes') };
+    let reported = false;
+    const authority = { launcher, grantStore: values['grant-store'] ?? defaultGrantStore(), providers: providers.records };
+    const { record, issues } = await runWorkloads(values, authority, {
+      ...options, engine, processes: providers.open('processes'), createStore: values['run-store'] === undefined,
+      signal: stop.signal, onReady: (result) => { reported = true; onReady(result); },
+    });
+    if (issues.length) throw new RunError('RUN_CLEANUP_PENDING', 'The run stopped with cleanup pending.',
+      { runId: record.id, log: record.summary?.log, issues });
+    if (reported) return undefined;
+    const { id, generation, revision, status } = record;
+    return { version: runVersion, id, generation, revision, status, seeds: record.summary?.seeds };
+  } finally {
+    process.off('SIGINT', cancel);
+    process.off('SIGTERM', cancel);
+    engine?.close();
+  }
+}
+
+// `down` and `gc` follow the journal: each run names the provider that made it, and that provider is
+// reopened. `--docker-socket` overrides the recorded engine. The machine's settings must still parse,
+// but their bindings are used only for a run recorded before providers were journaled. The
+// checkout's settings are never read.
+async function cleanUp(command, options, values, flags) {
+  const wiring = await loadWiring({ tree: values.tree, profile: values.profile, flags, repo: false });
+  const opened = [];
+  const open = (instance) => {
+    const runtime = openInstance(wiring, instance);
+    if (runtime) opened.push(runtime);
+    return runtime;
+  };
+  let bound;
+  const legacy = () => bound ??= {
+    engine: open(resolvePort(wiring, 'runtime').instance), processes: open(resolvePort(wiring, 'processes').instance),
+  };
+  try {
+    const cleanup = { ...options, engine: flags.runtime && open(flags.runtime), legacy };
     return command === 'down'
       ? { version: runVersion, ...await downRun(cleanup) }
       : await collectRuns({ ...cleanup, apply: values.apply });
   } finally {
-    engine?.close();
+    for (const runtime of opened) runtime.close?.();
   }
 }

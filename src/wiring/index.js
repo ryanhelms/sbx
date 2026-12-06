@@ -1,7 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DiscoveryError } from '../errors.js';
-import { requiredCapabilities, runtimeProviders } from '../run/providers.js';
+import { isLocated, reopenProvider, requireLocal, requiredCapabilities, runtimeProviders } from '../run/providers.js';
 import { readTree } from '../tree.js';
 import { optionErrors, own, readSettings, schemaLocation } from './settings.js';
 
@@ -26,12 +26,7 @@ export const engineFlags = (values) => (values['docker-socket'] === undefined ? 
   runtime: { type: 'docker', options: { socket: values['docker-socket'] }, flag: '--docker-socket' },
 });
 
-// An instance is located when it says where its engine is. A type that needs no location, such
-// as native, is always located.
-export function isLocated(provider, options) {
-  const keys = provider.locations ?? [];
-  return !keys.length || keys.some((key) => options[key] !== undefined);
-}
+export { isLocated };
 
 function readInstances(settings, registry, flags) {
   const instances = new Map();
@@ -45,6 +40,7 @@ function readInstances(settings, registry, flags) {
   for (const layer of [settings.global, settings.private]) {
     for (const [name, { type, ...options }] of Object.entries(layer?.data.providers ?? {})) {
       const at = (...keys) => layer.at('providers', name, ...keys);
+      if (registry.has(type)) requireLocal(registry.get(type), options, (key) => at(key));
       const errors = registry.has(type) && optionErrors(registry.get(type), options);
       if (errors) {
         fail('INVALID_SETTINGS', `The options of "${name}" do not match the settings of the ${type} provider.`,
@@ -59,6 +55,7 @@ function readInstances(settings, registry, flags) {
     if (instances.get(name).type !== type) fail('INVALID_SETTINGS', `The instance "${name}" is not of type ${type}.`, location);
   }
   for (const { type, options, flag } of Object.values(flags)) {
+    if (registry.has(type)) requireLocal(registry.get(type), options);
     instances.set(type, { name: type, type, options, source: { layer: 'flag', flag } });
   }
   return instances;
@@ -136,10 +133,22 @@ export function resolvePort(wiring, port) {
 }
 
 /** Opens an instance. An instance with no location opens nothing, as when no engine was accepted. */
-export function openInstance({ registry }, { type, options }) {
-  const provider = registry.get(type);
-  return isLocated(provider, options) ? provider.open(options) : undefined;
+export const openInstance = ({ registry }, { type, options }) => reopenProvider({ type, options }, registry);
+
+/**
+ * What a grant and a run journal keep of the instance bound to each port: its name, type and
+ * version, and the options that reach it on this machine.
+ */
+export function providerRecords(bound, registry = runtimeProviders) {
+  return Object.fromEntries(Object.keys(ports).map((port) => {
+    const { name, type, options } = bound[port].instance;
+    return [port, { instance: name, type, version: registry.get(type).version ?? null, options: { ...options } }];
+  }));
 }
+
+/** The records of a machine with no settings: the built-in instance of each port's default type. */
+export const builtinProviders = (registry = runtimeProviders) => providerRecords(Object.fromEntries(Object.entries(ports)
+  .map(([port, { default: { type } }]) => [port, { instance: { name: type, type, options: {} } }])), registry);
 
 /**
  * Resolves every port. `flag > profile > private > shared > global > built-in`.
@@ -148,7 +157,10 @@ export function openInstance({ registry }, { type, options }) {
 export async function resolveProviders(options) {
   const wiring = await loadWiring(options);
   const bound = Object.fromEntries(Object.keys(ports).map((port) => [port, resolvePort(wiring, port)]));
-  return { ...bound, wiring, open: (port) => openInstance(wiring, bound[port].instance) };
+  return {
+    ...bound, wiring, records: providerRecords(bound, wiring.registry),
+    open: (port) => openInstance(wiring, bound[port].instance),
+  };
 }
 
 /** Fails with `PROVIDER_CAPABILITY` when the plan needs something a bound provider type cannot do. */

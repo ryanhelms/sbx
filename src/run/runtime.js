@@ -40,7 +40,7 @@ export async function listRuns({ store: path, tree: input, clock = Date.now, all
 }
 
 export function runWorkloads(options, authority, runtime) {
-  const processes = runtimeProviders.get('native').open();
+  const processes = runtime.processes ?? runtimeProviders.get('native').open();
   const verifyListener = listenerVerifier(runtime.verifyListener);
   return superviseRun(options, authority, {
     ...runtime, managed: true, processes, preflight: (plan, executables) => prepareRuntime(plan, executables, runtime.engine),
