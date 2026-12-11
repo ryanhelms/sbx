@@ -6,8 +6,11 @@
     {
       "contract": "context-provider@1",
       "contractVersion": "1.0.0",
+      "id": "sbx-context",
+      "priority": 80,
       "cardinality": "collection",
-      "features": ["provide-context"],
+      "features": ["collect", "budget-aware"],
+      "transports": ["exec"],
       "description": "Injects active disposable sandbox run IDs, gateway listener origins, and loopback workload endpoints into coding harness sessions."
     }
   ],

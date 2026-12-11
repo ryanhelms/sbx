@@ -430,20 +430,26 @@ export async function publishRunNotification({ event, root, machine = {} } = {})
 }
 
 /**
- * 6c. Provides `context-provider@1` (`provide-context`), formatting active workspace sandbox runs.
+ * 6c. Provides `context-provider@1` (`collect`), formatting active workspace sandbox runs.
  */
-export async function provideWorkspaceContext({ store = defaultRunStore(), workspaceRoot = null, maxTokens = 400 } = {}) {
+export async function provideWorkspaceContext({ store = defaultRunStore(), repoRoot = null, workspaceRoot = null, maxTokens = 400 } = {}) {
+  const budget = Number(maxTokens);
+  if (!Number.isInteger(budget) || budget < 0) {
+    throw new TypeError('maxTokens must be a non-negative integer');
+  }
+  if (budget === 0) return { items: [] };
+  const tree = repoRoot || workspaceRoot || null;
   let listing;
   try {
     listing = await listRuns({
       store,
-      ...(workspaceRoot ? { tree: workspaceRoot } : { all: true }),
+      ...(tree ? { tree } : { all: true }),
     });
   } catch {
-    return { snippets: [] };
+    return { items: [] };
   }
   const active = (listing.runs ?? []).filter(({ status }) => ['starting', 'ready', 'degraded', 'unknown'].includes(status));
-  if (!active.length) return { snippets: [] };
+  if (!active.length) return { items: [] };
 
   const lines = ['### Active `sbx` Sandboxes'];
   for (const run of active.slice(0, 4)) {
@@ -453,15 +459,19 @@ export async function provideWorkspaceContext({ store = defaultRunStore(), works
       `- Run \`${run.id}\` (${run.status})${listeners ? ` | gateway: ${listeners}` : ''}${endpoints ? ` | ports: ${endpoints}` : ''}`,
     );
   }
-  const maxChars = Math.max(120, Math.min(Number(maxTokens) || 400, 4_000) * 4);
-  const content = lines.join('\n').slice(0, maxChars);
+  const cappedBudget = Math.min(budget, 4_000);
+  let markdown = lines.join('\n').slice(0, cappedBudget * 4);
+  while (markdown.length > 0 && Math.ceil(Buffer.byteLength(markdown, 'utf8') / 4) > cappedBudget) {
+    markdown = markdown.slice(0, -1);
+  }
+  const tokens = Math.ceil(Buffer.byteLength(markdown, 'utf8') / 4);
   return {
-    snippets: [
+    items: [
       {
         id: 'sbx-active-runs',
-        title: 'Active sbx Disposable Sandboxes',
         priority: 80,
-        content,
+        tokens,
+        markdown,
       },
     ],
   };
@@ -483,8 +493,17 @@ export async function handleContextProviderRequest(rawLine, { store = defaultRun
       error: { code: 'INVALID_PARAMS', message: 'Invalid JSON request.', retryable: false },
     };
   }
-  const id = typeof req.id === 'string' ? req.id : 'req';
-  if (req.op !== 'provide-context') {
+  const id = typeof req.id === 'string' && req.id ? req.id : 'req';
+  if (req.op === 'spi.ping') {
+    return {
+      spi: spiWireVersion,
+      id,
+      ok: true,
+      provider: 'sbx-context',
+      result: { pong: true },
+    };
+  }
+  if (req.op !== 'collect') {
     return {
       spi: spiWireVersion,
       id,
@@ -494,9 +513,31 @@ export async function handleContextProviderRequest(rawLine, { store = defaultRun
     };
   }
   const params = isMap(req.params) ? req.params : {};
-  const workspaceRoot = typeof params.workspaceRoot === 'string' ? params.workspaceRoot : null;
+  if (params.repoRoot !== undefined && params.repoRoot !== null && typeof params.repoRoot !== 'string') {
+    return {
+      spi: spiWireVersion,
+      id,
+      ok: false,
+      provider: 'sbx-context',
+      error: { code: 'INVALID_PARAMS', message: 'Param "repoRoot" must be a string or null.', retryable: false },
+    };
+  }
+  if (params.maxTokens !== undefined && (!Number.isInteger(params.maxTokens) || params.maxTokens < 0)) {
+    return {
+      spi: spiWireVersion,
+      id,
+      ok: false,
+      provider: 'sbx-context',
+      error: { code: 'INVALID_PARAMS', message: 'Param "maxTokens" must be a non-negative integer.', retryable: false },
+    };
+  }
+  const repoRoot = typeof params.repoRoot === 'string' && params.repoRoot.trim()
+    ? params.repoRoot
+    : typeof params.workspaceRoot === 'string' && params.workspaceRoot.trim()
+      ? params.workspaceRoot
+      : null;
   const maxTokens = typeof params.maxTokens === 'number' ? params.maxTokens : 400;
-  const result = await provideWorkspaceContext({ store, workspaceRoot, maxTokens });
+  const result = await provideWorkspaceContext({ store, repoRoot, maxTokens });
   return {
     spi: spiWireVersion,
     id,

@@ -462,13 +462,21 @@ test('4 & 5 & 6: secret-provider@0.1, policy-guard@1, agent-messaging@1, and con
     assert.equal(journalText.includes(secretLiteral), false);
 
     // context-provider@1 reports the live run ID and port
+    const pingReply = await handleContextProviderRequest(
+      JSON.stringify({ spi: '0.2', id: 'ctx-ping', contract: 'context-provider@1', op: 'spi.ping', params: {} }),
+      { store: f.runs },
+    );
+    assert.equal(pingReply.ok, true);
+    assert.deepEqual(pingReply.result, { pong: true });
+
     const ctxReply = await handleContextProviderRequest(
-      JSON.stringify({ spi: '0.2', id: 'ctx-1', contract: 'context-provider@1', op: 'provide-context', params: { workspaceRoot: f.tree } }),
+      JSON.stringify({ spi: '0.2', id: 'ctx-1', contract: 'context-provider@1', op: 'collect', params: { repoRoot: f.tree } }),
       { store: f.runs },
     );
     assert.equal(ctxReply.ok, true);
-    assert.equal(ctxReply.result.snippets.length, 1);
-    assert.match(ctxReply.result.snippets[0].content, new RegExp(started.id));
+    assert.equal(ctxReply.result.items.length, 1);
+    assert.equal(ctxReply.result.items[0].id, 'sbx-active-runs');
+    assert.match(ctxReply.result.items[0].markdown, new RegExp(started.id));
 
     const badOp = await handleContextProviderRequest(
       JSON.stringify({ spi: '0.2', id: 'ctx-2', contract: 'context-provider@1', op: 'unknown-op', params: {} }),
@@ -482,7 +490,7 @@ test('4 & 5 & 6: secret-provider@0.1, policy-guard@1, agent-messaging@1, and con
       process.execPath,
       [launcher, 'spi', 'context-provider', '--run-store', f.runs],
       {
-        input: JSON.stringify({ spi: '0.2', id: 'cli-1', op: 'provide-context', params: { workspaceRoot: f.tree } }) + '\n',
+        input: JSON.stringify({ spi: '0.2', id: 'cli-1', op: 'collect', params: { workspaceRoot: f.tree } }) + '\n',
         encoding: 'utf8',
         env: { PATH: process.env.PATH, HARNESS_SPI_HOME: f.spiHome },
       },
@@ -490,7 +498,7 @@ test('4 & 5 & 6: secret-provider@0.1, policy-guard@1, agent-messaging@1, and con
     assert.equal(cliCtx.status, 0, cliCtx.stderr);
     const parsedCliCtx = JSON.parse(cliCtx.stdout.trim());
     assert.equal(parsedCliCtx.ok, true);
-    assert.match(parsedCliCtx.result.snippets[0].content, new RegExp(started.id));
+    assert.match(parsedCliCtx.result.items[0].markdown, new RegExp(started.id));
 
     // Check fails with POLICY_DENIED when network guard denies
     const deniedChecks = await checkRun({ store: f.runs, tree: f.tree, id: started.id });
