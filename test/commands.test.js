@@ -115,6 +115,16 @@ test('help is assembled from the commands and printed without a command or with 
   }
   const { stdout: [line] } = await run(commands, '--json', '--help');
   assert.deepEqual(JSON.parse(line), { version: 1, usage: help });
+  const versionText = await run(commands, '--version');
+  assert.equal(versionText.exitCode, 0);
+  assert.match(versionText.stdout[0], /^sbx \d+\.\d+\.\d+/);
+  assert.deepEqual(await run(commands, '-v'), versionText);
+  const versionJson = await run(commands, '--version', '--json');
+  assert.equal(versionJson.exitCode, 0);
+  assert.equal(JSON.parse(versionJson.stdout[0]).version, 1);
+  assert.match(JSON.parse(versionJson.stdout[0]).packageVersion, /^\d+\.\d+\.\d+/);
+  const invalidVersion = await run(commands, 'plan', '--version');
+  assert.equal(invalidVersion.exitCode, 2);
   const invalid = await run(commands, '--json');
   assert.equal(invalid.exitCode, 2);
   assert.deepEqual(invalid.error, { code: 'INVALID_ARGUMENT', message: help });
