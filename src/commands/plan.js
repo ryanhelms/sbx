@@ -74,13 +74,16 @@ export const planCommands = [
     validate: (values) => (values.detect ? ['config', 'compose', 'plugin-store']
       : ['app', 'env-templates', 'docker-socket', 'suggest', 'suggest-file']).every((name) => values[name] === undefined) &&
       (values.suggest === true || values['suggest-file'] === undefined),
-    async execute({ values }) {
+    async execute({ values, machine }) {
       if (values.detect) {
         const { initDetected } = await import('../detect/propose.js');
         const { engineFlags } = await import('../wiring/index.js');
         const { tree, app, profile, 'env-templates': envTemplates } = values;
-        const { suggest, 'suggest-file': suggestFiles } = values;
-        return initDetected({ tree, app, envTemplates, profile, flags: engineFlags(values), suggest, suggestFiles }, values.write);
+        const { suggest, 'suggest-file': suggestFiles, harness, 'harness-or-first-available': harnessOrFirstAvailable } = values;
+        return initDetected({
+          tree, app, envTemplates, profile, flags: engineFlags(values),
+          suggest, suggestFiles, harness, harnessOrFirstAvailable, agentSettings: machine,
+        }, values.write);
       }
       const { initOverlay } = await import('../plan/compiler.js');
       return initOverlay(values, values.write);

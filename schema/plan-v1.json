@@ -136,12 +136,12 @@
       "properties": {
         "kind": { "const": "reference" },
         "path": { "type": "string" },
-        "namespace": { "enum": ["inputs", "env", "fixture", "services", "listeners", "identities", "generated"] },
+        "namespace": { "enum": ["inputs", "env", "fixture", "services", "listeners", "identities", "generated", "secrets"] },
         "target": { "description": "The workload, listener or identity that provides the value.", "type": "string" },
         "field": { "type": "string" },
         "phase": {
-          "description": "`generated` is a ${generated.<name>} reference: `field` is the name, and the value exists only inside a run.",
-          "enum": ["input", "identity", "environment", "fixture", "listener", "output", "hostEndpoint", "containerEndpoint", "generated"]
+          "description": "`generated` is a ${generated.<name>} reference and `secret` is a ${secrets.<NAME>} reference: `field` is the name, and the value exists only inside a run.",
+          "enum": ["input", "identity", "environment", "fixture", "listener", "output", "hostEndpoint", "containerEndpoint", "generated", "secret"]
         },
         "type": { "enum": ["string", "number", "boolean"] },
         "domain": { "$ref": "#/definitions/valueType" }
