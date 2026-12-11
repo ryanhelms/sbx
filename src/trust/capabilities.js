@@ -88,6 +88,12 @@ export async function resolveCapabilities(plan, executableDirs, checkoutRoots) {
   for (const id of plan.identities ?? []) add('identity', id, { domain: 'example.test' });
 
   for (const [id, input] of Object.entries(inputs)) {
+    if (input.value !== undefined) {
+      const permitted = input.values.length ? input.values : (input.default !== undefined ? [input.default] : []);
+      if (!permitted.includes(input.value)) {
+        deny('TRUST_INPUT', `Input "${id}" value is outside the approved grant.`, input.location);
+      }
+    }
     if (input.type !== 'file') {
       add('input', id, { type: input.type }, input.location, { default: input.default, values: input.values });
       continue;

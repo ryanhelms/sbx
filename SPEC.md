@@ -87,9 +87,12 @@ The agent port (`src/agent/`) is optional. Its gateways are `none`, the default,
 
 ### `sandbox/v1alpha2`
 
-`sandbox/v1alpha2` adds four things to `sandbox/v1alpha1`. A `v1alpha1` overlay is still accepted and compiles to the same plan.
+`sandbox/v1alpha2` extends `sandbox/v1alpha1`. A `v1alpha1` overlay is still accepted and compiles to the same plan.
 
-- `source: {kind: detected}` marks a self-contained overlay drafted from facts. Each service is its own workload. The env keys its rules bind are declared for it.
+- `source: {kind: detected}` marks a self-contained overlay drafted from facts, and `source: {kind: overlay}` in `v1alpha2` likewise treats each entry under `services` as a workload without requiring an empty `workload: {}` block. Env keys bound by `environment` rules are declared for it.
+- `templates.<id>` defines reusable service blueprints instantiated via `use: <id>` with compile-time `${self.id}` substitution and inline `route` / `check` desugaring. Template inheritance cycles fail with `DEPENDENCY_CYCLE`.
+- `profiles.<name>` may declare positive topologies via `services` (an ID list or an inline service/override map, mutually exclusive with `sourceProfiles`, `include` and `omit`), optional `jobs` and per-profile `inputs`, paired with optional top-level `defaultProfile`. Positive profiles automatically pull in transitive required dependencies and record `selection` provenance (`profile` vs `dependency`). `--input <name=value>` overrides declared inputs within their allowed `values`.
+- Gateway `routes` and `checks` are validated across the full workload catalog and scoped to active target workloads in the selected `v1alpha2` profile. `trust review` and `enroll` without `--profile` approve the deduplicated capability union across declared `v1alpha2` profiles.
 - `environment[].services` may be a list of workload IDs, each selected exactly.
 - `${generated.<name>}` is a random value made for each run, 24 bytes as hex, shared by every use of the name. The run's secret source makes it. Allow it in environment values only. Keep it out of the plan, the grant and every report, and redact it from logs.
 - `services.<id>.mount: {path, target}` asks for the `mount` capability.

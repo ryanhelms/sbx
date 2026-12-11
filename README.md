@@ -447,9 +447,11 @@ are checked again after links are resolved.
 | `apiVersion` | `sandbox/v1alpha1` or `sandbox/v1alpha2`. Required. |
 | `source` | Where workloads come from: `{kind: compose, path: <file>}`, `{kind: overlay}` for a self-contained overlay, `{kind: plugin, reader: <name>}` for a [reader plug-in](#plug-ins), or `{kind: detected}` in `v1alpha2`. Without it, sbx looks for one Compose file at the root. |
 | `defaults` | `compose-local` or `explicit`. `compose-local` is the default with a Compose source. `explicit` turns the default classification off. |
+| `defaultProfile` | `v1alpha2` only: the profile selected when `--profile` is omitted. |
+| `templates.<id>` | `v1alpha2` only: reusable service blueprints instantiated with `use: <id>` and compile-time `${self.id}` substitution. |
 | `services.<id>` | How one workload runs. See the next table. |
 | `environment` | A list of rules. Each has `services` and one or more of `keep`, `bind`, `generate`, `drop` and `match`. See [Overlay decisions](#overlay-decisions). |
-| `profiles.<name>` | `sourceProfiles`, `include`, `omit` and `routes`. `--profile <name>` selects one. |
+| `profiles.<name>` | Positive topology (`services` as an ID list or inline service map, optional `jobs` and `inputs`) or Compose delta (`sourceProfiles`, `include`, `omit`), plus `routes`. `--profile <name>` selects one. |
 | `inputs.<id>` | A typed input: `type` (`string`, `number`, `boolean`, `file`, `port` or `url`), `default`, `values` and `sensitive`. Referenced as `${inputs.<id>}`. |
 | `identities.<id>` | A test login, written `<id>: {}`. At most 32. See [Seeding](#seeding). |
 | `jobs.<id>` | A one-shot command or a seed job. See [Jobs and builds](#jobs-and-builds). |
@@ -561,12 +563,17 @@ repo's recipes and shows which recipe each image in the source matched.
 
 ### `sandbox/v1alpha2`
 
-`sandbox/v1alpha2` is `sandbox/v1alpha1` with four additions. A `v1alpha1`
-overlay is still accepted and compiles to the same plan.
+`sandbox/v1alpha2` extends `sandbox/v1alpha1` while keeping `v1alpha1` overlays
+100% compatible:
 
 | Addition | Meaning |
 | --- | --- |
-| `source: {kind: detected}` | The overlay is self-contained and was drafted by `init --detect`. Each entry under `services` is a workload of its own, with no `workload` block. The env keys its rules bind are declared for it. |
+| `source: {kind: detected}` & `source: {kind: overlay}` | Self-contained overlays need no empty `workload: {}` block on `services.<id>`. Env keys bound by `environment` rules are declared automatically. |
+| `templates.<id>` & `use: <id>` | Reusable service blueprints with compile-time `${self.id}` expansion across `argv`, `storage`, `addEnv`, `probe`, and inline `route` / `check` entries. |
+| Positive `profiles.<name>.services` & `defaultProfile` | Declare positively what **is** in a profile (as an ID list `[alpha, beta]` or an inline service/override map `{alpha: {use: agent, ...}}`). Transitive required `needs` and service references activate automatically with `selection` provenance. Cannot be mixed with `include`, `omit` or `sourceProfiles` in the same profile. |
+| `profiles.<name>.inputs` & `--input <name=value>` | Select typed `inputs` values per profile or on the command line within the declared `values` allow-list. |
+| Workload-scoped `routes` & `checks` | Gateway routes and checks (top-level or inline `route` / `check` on a service or template) are validated across all profiles up front and automatically omitted when their target workload is inactive in the selected profile. |
+| Multi-profile `trust` grants | `sbx trust review` / `enroll` without `--profile` approves the union of declared `v1alpha2` profiles so one grant covers switching profiles without re-enrolling. |
 | `environment[].services: [a, b]` | A list selects each named workload exactly. |
 | `${generated.<name>}` | A random test value made for each run: 24 bytes as hex. Every use of one name gets the same value. It is allowed in environment values only. The plan, the grant and the reports hold the reference and never the value. Logs redact it. |
 | `services.<id>.mount: {path, target}` | Asks for the `mount` capability, described below. |
@@ -1062,6 +1069,7 @@ operator prompts also go to stderr. `sbx --help` prints the usage, and
 | `--compose <file>` | `inventory`, `doctor`, `validate`, `plan`, `init`, `trust`, `up` | Chooses one Compose file in the tree. `init --detect` and `trust revoke` do not take it. Naming a Compose source in the overlay as well fails with `INVALID_ARGUMENT`. |
 | `--config <file>` | `doctor`, `validate`, `plan`, `init`, `trust`, `up`, `config render` | Selects the overlay. A relative path resolves against the tree. |
 | `--profile <name>` | `doctor`, `validate`, `plan`, `init`, `trust`, `up`, `providers`, `config explain` | Selects an overlay profile and `profiles.<name>.bindings` in settings. |
+| `--input <name=value>` | `doctor`, `validate`, `plan`, `trust` except `revoke`, `up` | Repeatable. Binds a declared typed input within its approved `values` domain. |
 | `--docker-socket <path>` | `doctor`, `init --detect`, `up`, `down`, `gc`, `providers`, `config explain` | An absolute path to a local Docker socket. It is the flag layer of the runtime binding. It always means Docker. |
 | `--grant-store <directory>` | `trust`, `up` | The grant store. Defaults to `~/.sbx-grants`. |
 | `--run-store <directory>` | `up`, `ls`, `status`, `check`, `logins`, `logs`, `down`, `gc` | The run store. Defaults to `~/.sbx-runs`. |

@@ -22,6 +22,10 @@
       "type": "object", "additionalProperties": false, "required": ["name", "sourceProfiles", "include", "omit"],
       "properties": {
         "name": { "type": ["string", "null"] },
+        "defaultProfile": { "type": ["string", "null"] },
+        "services": { "$ref": "#/definitions/strings" },
+        "jobs": { "$ref": "#/definitions/strings" },
+        "inputs": { "type": "object", "additionalProperties": { "$ref": "#/definitions/scalar" } },
         "sourceProfiles": { "$ref": "#/definitions/strings" },
         "include": { "$ref": "#/definitions/strings" },
         "omit": { "$ref": "#/definitions/strings" }
@@ -293,6 +297,15 @@
         "role": { "enum": ["long-running", "job"] },
         "run": { "enum": ["native", "container", "fake", "exclude", "seed"] },
         "active": { "description": "Whether the selected profile runs this workload.", "type": "boolean" },
+        "selection": {
+          "description": "Why a positive profile activated this workload.",
+          "type": "object", "additionalProperties": false, "required": ["kind"],
+          "properties": {
+            "kind": { "enum": ["profile", "dependency", "default"] },
+            "profile": { "type": "string" },
+            "requiredBy": { "$ref": "#/definitions/strings" }
+          }
+        },
         "origin": { "enum": ["compose", "overlay", "job"] },
         "location": { "$ref": "#/definitions/location" },
         "rule": {
@@ -377,11 +390,12 @@
       }
     },
     "input": {
-      "description": "A declared input. The compiled plan always lists `values`. The report replaces the default and each allowed value with [redacted].",
+      "description": "A declared input. The compiled plan always lists `values`. The report replaces the default, any selected value, and each allowed value with [redacted].",
       "type": "object", "additionalProperties": false, "required": ["type", "location"],
       "properties": {
         "type": { "$ref": "#/definitions/valueType" },
         "default": { "$ref": "#/definitions/scalar" },
+        "value": { "$ref": "#/definitions/scalar" },
         "values": { "type": "array", "items": { "$ref": "#/definitions/scalar" } },
         "sensitive": { "type": "boolean" },
         "location": { "$ref": "#/definitions/location" }

@@ -42,7 +42,8 @@ export function runtimeValues(plan, workloads, endpoints, listeners = new Map(),
     if (data.phase === 'generated') return named(data.field);
     if (data.phase === 'input') {
       const input = plan.inputs[data.field];
-      return input.type === 'file' ? join(plan.inventory.tree.root, input.default) : input.default;
+      const selected = input.value !== undefined ? input.value : input.default;
+      return input.type === 'file' ? join(plan.inventory.tree.root, selected) : selected;
     }
     if (data.phase === 'output') {
       const output = workload.outputValues[data.field];
