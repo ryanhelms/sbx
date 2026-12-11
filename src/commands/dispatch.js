@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import packageManifest from '../../package.json' with { type: 'json' };
 import { enhanceCommandOutput } from '../agent/enhance.js';
 import { commandName } from '../branding.js';
 import { DiscoveryError } from '../errors.js';
@@ -21,6 +22,7 @@ Command results use versioned JSON. Errors and progress go to stderr.`;
 const shared = {
   json: flag,
   help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean', short: 'v' },
   acp: flag,
   harness: text,
   'harness-or-first-available': list,
@@ -85,8 +87,8 @@ export async function dispatch(registry, argv, { launcher, machine, out = consol
   try {
     const options = Object.assign({}, ...registry.list().map((entry) => entry.options), shared);
     const { values, positionals: [name, ...positionals] } = parseArgs({ args: argv, options, allowPositionals: true });
-    if (values.help || !argv.length) {
-      if (!validAcpFlags(null, values, [])) throw new DiscoveryError('INVALID_ARGUMENT', usage);
+    if (values.help || (!argv.length && !values.version)) {
+      if (values.version || !validAcpFlags(null, values, [])) throw new DiscoveryError('INVALID_ARGUMENT', usage);
       const helpValue = values.json ? { version: inventoryVersion, usage } : usage;
       if (values.acp) {
         const schemaDescriptor = resolveCommandOutputSchema('help', [], values);
@@ -105,6 +107,17 @@ export async function dispatch(registry, argv, { launcher, machine, out = consol
         return 0;
       }
       out(values.json ? JSON.stringify(helpValue) : helpValue);
+      return 0;
+    }
+    if (values.version) {
+      const extraFlags = Object.keys(values).some((key) => key !== 'version' && key !== 'json');
+      if (name !== undefined || positionals.length > 0 || extraFlags) {
+        throw new DiscoveryError('INVALID_ARGUMENT', usage);
+      }
+      const packageVersion = packageManifest.version;
+      out(values.json
+        ? JSON.stringify({ version: inventoryVersion, packageVersion })
+        : `${commandName} ${packageVersion}`);
       return 0;
     }
     if (registry.has(name)) command = registry.get(name);
