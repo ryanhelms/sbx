@@ -19,19 +19,21 @@ const names = ['inventory', 'doctor', 'validate', 'plan', 'init', 'trust', 'up',
 const help = `Usage:
   sbx inventory [--tree <directory>] [--compose <file>]
   sbx doctor [--tree <directory>] [--compose <file>] [--config <file>] [--profile <name>]
-      [--docker-socket <path>]
+      [--input <name=value>]... [--docker-socket <path>]
   sbx validate [--tree <directory>] [--compose <file>] [--config <file>] [--profile <name>]
+      [--input <name=value>]...
   sbx plan [--explain] [--tree <directory>] [--compose <file>] [--config <file>] [--profile <name>]
+      [--input <name=value>]...
   sbx init [--write] [--tree <directory>] [--compose <file>] [--config <file>] [--profile <name>]
   sbx init --detect [--write] [--tree <directory>] [--app <directory>] [--env-templates] [--profile <name>]
       [--docker-socket <path>] [--suggest [--suggest-file <pattern>]...]
   sbx trust <review|enroll> [--grant-store <directory>] [--tree <directory>] [--compose <file>]
-      [--config <file>] [--profile <name>] [--linked-root <directory>]... [--exec-dir <directory>]...
+      [--config <file>] [--profile <name>] [--input <name=value>]... [--linked-root <directory>]... [--exec-dir <directory>]...
   sbx trust check [--grant-store <directory>] [--tree <directory>] [--compose <file>]
-      [--config <file>] [--profile <name>]
+      [--config <file>] [--profile <name>] [--input <name=value>]...
   sbx trust revoke [--grant-store <directory>] [--tree <directory>]
   sbx up [--grant-store <directory>] [--run-store <directory>] [--tree <directory>] [--compose <file>]
-      [--config <file>] [--profile <name>] [--docker-socket <path>] [--seed <number>]
+      [--config <file>] [--profile <name>] [--input <name=value>]... [--docker-socket <path>] [--seed <number>]
   sbx ls [--run-store <directory>] [--tree <directory> | --all]
   sbx status [<run-id>] [--run-store <directory>] [--tree <directory>] [--watch]
   sbx check [<run-id>] [--run-store <directory>] [--tree <directory>]

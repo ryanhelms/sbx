@@ -1,5 +1,6 @@
 import { isExpression } from '../compose/fields.js';
 import { entries, fail, own, projectPath } from './config.js';
+import { coerceCliInputValue } from './expand.js';
 
 const intrinsicTypes = {
   host: 'string', port: 'port', hostPort: 'port', origin: 'url',
@@ -29,8 +30,13 @@ function compatible(type, expected) {
   return type === expected || representation(type) === expected;
 }
 
-export async function compileInputs(config, root) {
+export async function compileInputs(config, root, { profileInputs = {}, cliInputs = new Map(), profileName = null } = {}) {
   const inputs = new Map();
+  for (const cliKey of cliInputs.keys()) {
+    if (!Object.hasOwn(config.data.inputs ?? {}, cliKey)) {
+      fail('INVALID_INPUT', `Unknown input "${cliKey}".`, config.at('inputs'));
+    }
+  }
   for (const [id, spec] of entries(config.data.inputs)) {
     const at = (...path) => config.at('inputs', id, ...path);
     async function checked(value, location) {
@@ -47,7 +53,25 @@ export async function compileInputs(config, root) {
     if (values.length && defaultValue !== undefined && !values.includes(defaultValue)) {
       fail('INVALID_INPUT', 'The input default must be among its allowed values.', at('default'));
     }
-    inputs.set(id, { ...spec, values, default: defaultValue, location: at() });
+    let selectedValue;
+    let selectedLocation;
+    if (cliInputs.has(id)) {
+      selectedLocation = at();
+      selectedValue = await checked(coerceCliInputValue(cliInputs.get(id), spec.type, selectedLocation), selectedLocation);
+    } else if (Object.hasOwn(profileInputs, id)) {
+      selectedLocation = profileName ? config.at('profiles', profileName, 'inputs', id) : at();
+      selectedValue = await checked(profileInputs[id], selectedLocation);
+    }
+    if (selectedValue !== undefined && values.length && !values.includes(selectedValue)) {
+      fail('INVALID_INPUT', 'The selected input value must be among its allowed values.', selectedLocation);
+    }
+    inputs.set(id, {
+      ...spec,
+      values,
+      default: defaultValue,
+      ...(selectedValue !== undefined ? { value: selectedValue } : {}),
+      location: at(),
+    });
   }
   return inputs;
 }
