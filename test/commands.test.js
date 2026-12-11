@@ -14,7 +14,7 @@ import { RunError } from '../src/run/errors.js';
 const project = fileURLToPath(new URL('../', import.meta.url));
 const bin = join(project, 'bin', 'sbx.js');
 const names = ['inventory', 'doctor', 'validate', 'plan', 'init', 'trust', 'up', 'ls', 'status', 'check', 'logins', 'logs', 'down', 'gc',
-  'recipes', 'providers', 'config', 'detect', 'plugin'];
+  'recipes', 'providers', 'config', 'detect', 'plugin', 'spi'];
 
 const help = `Usage:
   sbx inventory [--tree <directory>] [--compose <file>]
@@ -51,10 +51,13 @@ const help = `Usage:
   sbx plugin ls [--plugin-store <directory>]
   sbx plugin remove <name> [--plugin-store <directory>]
   sbx plugin test <name> [--plugin-store <directory>]
+  sbx spi status [--tree <directory>]
+  sbx spi context-provider [--run-store <directory>]
 
 Grant store defaults to ~/.sbx-grants. Run store defaults to ~/.sbx-runs.
 Plug-in store defaults to ~/.config/sbx/plugins. Commands that compile a plan or resolve providers also take --plugin-store.
 Use sbx ls to find the run ID when several runs match a tree.
+Pass --acp [--harness <name> | --harness-or-first-available <list>] --prompt <text> to enhance a command result with AI.
 Command results use versioned JSON. Errors and progress go to stderr.`;
 
 // Runs a command line in-process and collects what the dispatcher would print.
@@ -70,7 +73,7 @@ async function run(registry, ...argv) {
 test('the registry lists the built-in commands, each with its own flags, usage and execution', () => {
   assert.deepEqual(commands.list().map(({ type }) => type), names);
   assert.deepEqual(commands.types(), [...names].sort());
-  assert.equal(builtinCommands.length, 19);
+  assert.equal(builtinCommands.length, 20);
   const fallbacks = Object.values(failures);
   for (const command of commands.list()) {
     assert.equal(commands.get(command.type), command);
@@ -87,7 +90,10 @@ test('the registry lists the built-in commands, each with its own flags, usage a
   assert.equal(fallback('plugin'), 'PLUGIN_FAILED');
   assert.deepEqual(commands.get('plugin').actions, ['add', 'ls', 'remove', 'test']);
   for (const type of ['up', 'ls', 'status', 'logs', 'logins', 'check', 'down', 'gc']) assert.equal(fallback(type), 'RUN_FAILED');
-  for (const type of ['doctor', 'validate', 'plan', 'init', 'recipes', 'providers', 'config']) assert.equal(fallback(type), 'PLAN_FAILED');
+  for (const type of ['doctor', 'validate', 'plan', 'init', 'recipes', 'providers', 'config', 'spi']) {
+    assert.equal(fallback(type), 'PLAN_FAILED');
+  }
+  assert.deepEqual(commands.get('spi').actions, ['status', 'context-provider']);
   assert.deepEqual(Object.keys(commands.get('recipes').options), ['tree', 'plugin-store']);
   assert.deepEqual(commands.get('trust').actions, ['review', 'enroll', 'check', 'revoke']);
 });
@@ -129,6 +135,14 @@ test('each command rejects flags, positionals and values outside its own rules b
     ['gc', '--all'], ['doctor', '--run-store', 'runs'], ['doctor', '--linked-root', 'roots'],
     ['status', 'a', 'b'], ['status', '--all'], ['status', '--apply'], ['status', '--docker-socket', 'docker.sock'],
     ['status', '--watch=yes'], ['status', '--grant-store', 'grants'], ['check', '--watch'], ['down', '--watch'],
+    ['spi'], ['spi', 'bogus'], ['spi', 'status', '--run-store', 'runs'], ['spi', 'context-provider', '--tree', '.'],
+    ['plan', '--acp'], ['plan', '--prompt', 'only'], ['plan', '--harness', 'claude'],
+    ['plan', '--acp', '--prompt', 'filter', '--harness', 'claude', '--harness-or-first-available', 'claude,codex'],
+    ['plan', '--acp', '--prompt', 'filter', '--harness-or-first-available', 'claude,,codex'],
+    ['up', '--acp', '--prompt', 'filter'], ['trust', 'review', '--acp', '--prompt', 'filter'],
+    ['logins', '--acp', '--prompt', 'filter'], ['status', '--watch', '--acp', '--prompt', 'filter'],
+    ['spi', 'context-provider', '--acp', '--prompt', 'filter'],
+    ['detect', '--harness', 'claude'], ['init', '--harness', 'claude'],
   ];
   for (const argv of rejected) {
     assert.deepEqual(await run(commands, ...argv), {
@@ -163,6 +177,7 @@ test('the executable accepts each command with the flags its rules allow', async
   accepted(['validate', '--json'], 0);
   accepted(['init', '--tree', tree], 0);
   accepted(['recipes', '--tree', tree, '--json'], 0);
+  accepted(['spi', 'status', '--tree', tree, '--json'], 0);
   assert.deepEqual(accepted(['ls', '--all', '--run-store', runs], 0).runs, []);
   assert.deepEqual(accepted(['ls'], 0).runs, []);
   assert.deepEqual(accepted(['gc', '--apply', '--docker-socket', join(directory, 'none.sock')], 0).candidates, []);

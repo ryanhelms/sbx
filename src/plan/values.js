@@ -95,6 +95,7 @@ export function valueCompiler(plans, inputs, listeners, identities, { generated 
     const output = new RegExp(`^services\\.(${id})\\.outputs\\.(${id})$`).exec(path);
     const identity = /^identities\.([A-Za-z0-9_-]+)\.(username|email|password)$/.exec(path);
     const secret = generated && /^generated\.([a-z][a-z0-9-]{0,47})$/.exec(path);
+    const externalSecret = generated && /^secrets\.([A-Za-z_][A-Za-z0-9_]{0,63})$/.exec(path);
     let type;
     let target;
     let phase;
@@ -104,6 +105,10 @@ export function valueCompiler(plans, inputs, listeners, identities, { generated 
       // The plan keeps the name only. The value is made when a run starts and never leaves it.
       if (options.inputsOnly || !caller || options.output) invalid(location);
       [namespace, field, phase, type] = ['generated', secret[1], 'generated', 'string'];
+    } else if (externalSecret) {
+      // Resolved in memory via secret-provider@0.1 when a run starts. The plan and grant keep only the key name.
+      if (options.inputsOnly || !caller || options.output) invalid(location);
+      [namespace, field, phase, type] = ['secrets', externalSecret[1], 'secret', 'string'];
     } else if (identity) {
       [, target, field] = identity;
       if (options.inputsOnly || !caller || !identities.has(target) ||
